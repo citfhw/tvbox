@@ -37,9 +37,11 @@
 # 命名规则（2026-12-06 用户要求，逐条对着真机验收过）：
 #   * 片名 = <title> 去掉「_电影港-新版…」；**detailContent 里别再写 `for name, items`
 #     这种循环变量**——会把片名 name 覆盖掉，非电影 tab 片名全变成「磁力」（已踩）。
-#   * 线路名（vod_play_from）= 表头版本名（洗掉 [最新电影www.dyg7.com] 一类水印）
-#     → 没有表头就用「画质 + 集数区间」，如 `4K 67~105` / `1080P 01~08`；
-#     电影 tab 直接用版本名，如 `4K 国粤双语`。
+#   * 线路名（vod_play_from）**优先按「这组磁力里到底有哪几季」命名**（2026-12-08 用户要求）：
+#     从表头 + 该表每条磁力标题里抽季号（`第二季` / `第4-5季全` / `S08E01` / `Season 3`），
+#     统一成阿拉伯数字并按连续区间压缩——`第3、4、5季` → `第3-5季`、单季 → `第6季`。
+#     抽不到季号才按老规则回落：表头版本名 → 「画质 + 集数区间」（如 `4K 67~105`）；
+#     电影 tab 不受影响，仍用版本名（如 `4K 国粤双语`）。
 #   * 选集名（vod_play_url）= 集号（`01-04`）；同组内同名（同集不同画质）才补
 #     `4K`/`1080P`；整条名字都是画质标签的电影标题改用 `_ver_label()`，**绝不回落「磁力」**。
 #   * magnet 链接交出去前走 `_mag_clean()`：去 `xl=`、把带水印的 `dn=` 改写成干净片名，
@@ -778,6 +780,93 @@ def _group_label(items):
     return ' '.join(x for x in (q, rng) if x).strip()
 
 
+# ---------------------------------------------------------------- 季号识别
+# 2026-12-08 用户要求：线路名要看得出「这条线里有第几季」。
+# 站点一页塞多季同页时表头常常是空的（万物生灵：表0 只有一条 `第七季全`、表1 是
+# `第六季01-04`+`第六季05-06`、表2 是 `第4-5季全`+`第三季01..06`），旧实现只能按画质
+# 回落成 `1080P / 1080P2 / 1080P3`，用户看到的三条线无法区分是哪几季。
+# 现在从「表头 + 该表每条磁力标题」里抽季号：`第二季` / `第4-5季` / `第11季` / `S08E01`
+# / `Season 3` 全认，中文数字转阿拉伯，连续区间压成 `第3-5季`。
+_CN_DIGIT = {'零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+             '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+_CN_CHARS = '零一二两三四五六七八九十'
+_RE_S_CN = re.compile(
+    r'第\s*([0-9]{1,2}|[%s]{1,3})\s*(?:[-~—–至到]\s*([0-9]{1,2}|[%s]{1,3}))?\s*[季部]'
+    % (_CN_CHARS, _CN_CHARS))
+_RE_S_EN = re.compile(r'(?<![A-Za-z])S\s*(\d{1,2})\s*E\s*\d{1,3}', re.I)
+_RE_S_WORD = re.compile(r'Season\s*(\d{1,2})', re.I)
+
+
+def _cn2int(s):
+    """'三'→3、'十一'→11、'二十一'→21；'05'→5；认不出返回 None。"""
+    s = (s or '').strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    if not all(ch in _CN_CHARS for ch in s):
+        return None
+    if '十' in s:
+        a, _, b = s.partition('十')
+        if len(b) > 1 or (a and a not in _CN_DIGIT) or (b and b not in _CN_DIGIT):
+            return None
+        return (_CN_DIGIT[a] if a else 1) * 10 + (_CN_DIGIT[b] if b else 0)
+    return _CN_DIGIT.get(s) if len(s) == 1 else None
+
+
+def _seasons_in(text):
+    """从一段标题里抽所有季号（列表，可能多个）。"""
+    out = []
+    t = text or ''
+    for m in _RE_S_CN.finditer(t):
+        a = _cn2int(m.group(1))
+        b = _cn2int(m.group(2)) if m.group(2) else None
+        if a is None:
+            continue
+        if b is None or b < a or b - a > 20:
+            b = a
+        out.extend(range(a, b + 1))
+    for m in _RE_S_EN.finditer(t):
+        out.append(int(m.group(1)))
+    for m in _RE_S_WORD.finditer(t):
+        out.append(int(m.group(1)))
+    return [x for x in out if 0 < x <= 99]
+
+
+def _fmt_seasons(ss):
+    """{1,2,3,5} → '第1-3季、第5季'。"""
+    nums = sorted(ss)
+    spans, a, b = [], nums[0], nums[0]
+    for x in nums[1:]:
+        if x == b + 1:
+            b = x
+        else:
+            spans.append((a, b))
+            a = b = x
+    spans.append((a, b))
+    txt = '、'.join(('第%d季' % a) if a == b else ('第%d-%d季' % (a, b)) for a, b in spans)
+    return txt[:24]
+
+
+def _season_label(head, items):
+    """一组磁力 → 季名，如 `第3-5季` / `第6季`；整组都抽不到季号返回 ''。
+
+    表头优先：站点会把「续作」按自己的季号挂表头，而种子文件名用的是另一套编号
+    （实习医生风云 2026 续作：表头 `第十季`，种子里却全是 `Scrubs.2026.S01E01`）——
+    两边对不上时信表头，否则会出「第1季、第10季」这种鬼名。
+    表头没写季号（万物生灵大部分表）才用种子名里的季号；两边有交集说明是跨季打包，取并集。
+    """
+    hs = set(_seasons_in(head))
+    ins = set()
+    for t, _u in items:
+        ins.update(_seasons_in(t))
+    if hs:
+        ss = (hs | ins) if (hs & ins) else hs
+    else:
+        ss = ins
+    return _fmt_seasons(ss) if ss else ''
+
+
 _TBL_RE = re.compile(r'<table[^>]*cellspacing="1".*?</table>', re.S)
 _MAG_A_RE = re.compile(r'<a[^>]+href="(magnet:\?[^"]+)"[^>]*>([^<]*)</a>')
 
@@ -1073,10 +1162,23 @@ class Spider(_BaseSpider):
                 # 覆盖了上面的片名 name，非电影 tab 片名全变成「磁力」。
                 seen = {}
                 for gname, items in groups:
-                    lab = gname or _group_label(items) or '磁力'
-                    seen[lab] = seen.get(lab, 0) + 1
-                    if seen[lab] > 1:
-                        lab = '%s%d' % (lab, seen[lab])
+                    # 命名优先级（2026-12-08）：这组磁力里实际有哪几季 → 表头 → 画质+集数区间。
+                    # 万物生灵那种「一页多季、表头全空」的页面，靠季号才能分清
+                    # 1080P/1080P2/1080P3 到底谁是谁（用户要求：改成 第7季 / 第6季 / 第3-5季）。
+                    lab = _season_label(gname, items) or gname or _group_label(items) or '磁力'
+                    if lab in seen:
+                        # 同名（同季不同画质/不同打包）先补画质，还重再补序号
+                        base = lab
+                        q = (_group_label(items).split(' ')[0] if items else '')
+                        cand = ('%s %s' % (base, q)) if (q and q.upper() not in base.upper()) else ''
+                        if cand and cand not in seen:
+                            lab = cand
+                        else:
+                            k = 2
+                            while ('%s%d' % (base, k)) in seen:
+                                k += 1
+                            lab = '%s%d' % (base, k)
+                    seen[lab] = 1
                     # 同组里出现同名集（同一集的不同画质）时，补画质区分，避免两行都叫 67
                     names = [_ep_name(t) for t, _u in items]
                     dup = len(set(names)) < len(names)
