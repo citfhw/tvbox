@@ -1,5 +1,5 @@
 {
-  "sites_count": 33,
+  "sites_count": 29,
   "wallpaper": "./wallpaper.jpg",
   "logo": "./img/logo.gif",
   "homeLogo": "./img/logo.gif",
@@ -162,17 +162,6 @@
       "timeout": 15
     },
     {
-      "key": "[高清]瓜子_py",
-      "name": "[高清]瓜子",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]瓜子.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
       "key": "[高清]光影_py",
       "name": "[高清]光影",
       "type": 3,
@@ -239,6 +228,18 @@
       "timeout": 25
     },
     {
+      "key": "[高清]看看鸭.py",
+      "name": "[高清]看看鸭",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "changeable": 0,
+      "filterable": 1,
+      "api": "./py/[高清]看看鸭.py",
+      "ext": {},
+      "timeout": 25
+    },
+    {
       "key": "[高清]两个BT影视_py",
       "name": "[高清]两个BT影视",
       "type": 3,
@@ -246,28 +247,6 @@
       "quickSearch": 1,
       "filterable": 1,
       "api": "./py/[高清]两个BT影视.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]美剧2046_py",
-      "name": "[高清]美剧2046",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]美剧2046.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]美剧窝_py",
-      "name": "[高清]美剧窝",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]美剧窝.py",
       "ext": {},
       "timeout": 15
     },
@@ -317,17 +296,6 @@
       "timeout": 15
     },
     {
-      "key": "[高清]热播_py",
-      "name": "[高清]热播",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]热播.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
       "key": "[高清]文采_py",
       "name": "[高清]文采",
       "type": 3,
@@ -360,19 +328,8 @@
       "api": "./py/[高清]嘀嗒影视.py",
       "ext": {},
       "timeout": 15
-    },
-    {
-      "key": "[短剧]红果.py",
-      "name": "[短剧]红果",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[短剧]红果.py",
-      "ext": {},
-      "timeout": 15
     }
-],
+  ],
   "parses": [
     {
       "name": "jx5",

@@ -698,21 +698,93 @@ def _pagecount(h):
 
 
 # ---------------------------------------------------------------- 详情
-def _fields(h):
-    i = (h or '').find('◎')
+# 2026-12-10 修 BUG（用户：「播放页面 简介 演员 导演等信息需来自主站域名」）：
+# 站点详情字段是 **`◉　年　　代　2026`**（列表符号换成 ◉、字段名用全角空格撑开、
+# **完全没有冒号**），只有少数页还是 `◎…`。旧实现卡在两条死条件上——
+#   ① 只认 `◎`：`◉` 一个都匹配不到（`◎` 只出现在 `<meta name="description">` 的
+#      截断副本里，所以旧代码从 head 里那段起算，拿到的还是残句）；
+#   ② 只认 `[:：]`：即便认对了符号，`◉　年　　代　2026` 没有冒号，照样解析失败。
+# 结果 45 个抽样页里 **42 个** 的年份/产地/类别/导演/主演全空，真机详情只剩
+# 「站源/类型/简介」。现在改成：定位 `<div class="ct-l">` → 切到第一个 `<hr` →
+# 按行拆（`</div>` `<br>` `</p>` 都算换行）→ 行首是 ◉/◎/● 就开新字段，
+# 不是就作为续行追加（主演名单/简介正文都是多行的）。
+_FMARK = '◉◎●▪▶'
+# 字段名靠白名单认（不靠空格数量猜：`片　　名` 和 `年　　代` 的空格宽度还不一样）
+_FKEYS = sorted([
+    '豆瓣评分', '豆瓣链接', 'IMDb评分', 'IMDb链接', '上映日期', '单集片长',
+    '译名', '片名', '年代', '产地', '类别', '语言', '字幕', '片长', '集数', '季数',
+    '导演', '编剧', '主演', '演员', '简介', '类型', '地区', '又名', '名称', '标签',
+    '备注', '评分', '格式', '大小', '更新', '主持', '嘉宾', '首播', '剧情', '状态',
+], key=len, reverse=True)
+
+
+def _ct_seg(h):
+    """取出详情信息区（`<div class="ct-l">` 到第一个 `<hr`），避开 head 里的 meta 残句。"""
+    s = h or ''
+    i = s.find('class="ct-l"')
     if i < 0:
-        return {}, '', ''
-    body = h[i:].split('<hr', 1)[0]
-    fields = {}
-    for k, v in re.findall(r'◎\s*([^:：<]{1,10})\s*[:：]\s*([^<]*)', body):
-        key = re.sub(r'\s+', '', k)
-        if key and key not in fields and key != '简介':
-            fields[key] = _clean(v)
-    intro = ''
-    m = re.search(r'◎\s*简\s*介(.*)', body, re.S)
+        j = s.find('</head>')
+        i = s.find('◎', j if j > 0 else 0)
+        if i < 0:
+            return ''
+    s = s[i:]
+    k = s.find('<hr')
+    return s[:k] if k > 0 else s[:12000]
+
+
+def _kv(ln):
+    """`◉　年　　代　2026` → ('年代', '2026')；`◎年代: 2026` 也认。"""
+    t = ln.lstrip(_FMARK + ' \t\u3000')
+    compact = re.sub(r'\s+', '', t)
+    for k in _FKEYS:
+        if compact.startswith(k):
+            # 回到原串定位「字段名最后一个字符」，后面才是值（保住值里的空格/全角·）
+            n = 0
+            for i, ch in enumerate(t):
+                if not ch.isspace():
+                    n += 1
+                    if n == len(k):
+                        return k, t[i + 1:].strip().lstrip(':：').strip()
+            return k, ''
+    m = re.match(r'([^:：\s]{1,8})\s*[:：]\s*(.*)$', t)
     if m:
-        intro = _clean(re.sub(r'<img[^>]*>', ' ', m.group(1)))
-    return fields, intro, body
+        return m.group(1), m.group(2).strip()
+    m = re.match(r'(\S{1,6})\s+(.+)$', t)
+    if m:
+        return m.group(1), m.group(2).strip()
+    return '', t
+
+
+def _fields(h):
+    """→ (字段dict, 简介, 信息区原文)。字段键：片名/年代/产地/类别/导演/主演/…"""
+    seg = _ct_seg(h)
+    if not seg:
+        return {}, '', ''
+    s = re.sub(r'<(?:br|/p|/div|/li)\s*/?>', '\n', seg)
+    s = re.sub(r'<[^>]+>', '', s)
+    s = htmlmod.unescape(s).replace('\xa0', ' ')
+    lines = [re.sub(r'\s+', ' ', x).strip() for x in s.split('\n')]
+    fields, intro, cur = {}, '', None
+    for ln in [x for x in lines if x]:
+        if ln[0] in _FMARK:
+            k, v = _kv(ln)
+            if k == '简介':
+                cur, intro = 'intro', v
+            elif k:
+                if not fields.get(k):
+                    fields[k] = v
+                cur = k
+            else:
+                cur = None
+        elif cur == 'intro':
+            intro += ln            # 中文段落直接拼，不要空格
+        elif cur:
+            fields[cur] = (fields.get(cur, '') + ' ' + ln).strip()  # 主演/导演多行名单
+    # 主演名单可能十几行，详情页只显示一行，截断省流量也够看
+    for k, cap in (('主演', 200), ('演员', 200), ('导演', 120), ('编剧', 120)):
+        if len(fields.get(k, '')) > cap:
+            fields[k] = fields[k][:cap].strip()
+    return fields, intro.strip()[:1500], seg
 
 
 def _play_lines(h):
@@ -1222,6 +1294,7 @@ class Spider(_BaseSpider):
                 'vod_name': name,
                 'vod_pic': pic_url,
                 'type_name': cate or '电影港',
+                'vod_type': cate,
                 'vod_year': year,
                 'vod_area': area,
                 'vod_remarks': '',
