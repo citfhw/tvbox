@@ -4070,6 +4070,23 @@ def _video_model_cached(video_id: str, config: Mapping[str, Any], _burst: bool =
     hit = _hg_model_get(video_id)
     if hit is not None:
         return hit
+    # ★ 2026-12-13（对照官方 py/红果短剧.py 重定主通道）：App 通道(hiker/medusa)对
+    #   video_model/v1 恒回空 200 —— 实测 _hg_model_try_rotating 白耗 4.07s 后抛
+    #   「上游响应不是 JSON, Content-Length=0」，而 V5 签名通道 0.57s 就拿到 5 档。
+    #   官方正是全程走 V5(其 _stream_session 冷启动实测 0.45s)。原先「先 App 后 V5」让
+    #   每一集都先白耗 4s，冷启动建会话 5.2s 直接把**首集**拖过播放器 8s 读超时
+    #   （第 2 集起因会话已缓存只需 0.3s，故表现为「第1集一直转圈/连接超时、后面能放」）。
+    #   改为 V5 优先；V5 万一失手再回退原有 App 通道兜底，不丢任何路径。
+    try:
+        _m5 = _v5_model_fallback(video_id, config)
+    except Exception as _v5e:
+        _m5 = None
+        _hg_sd("MODEL v5 first fail vid=%s err=%r" % (str(video_id)[-8:], _v5e))
+    if _m5 and (_m5.get("video_list") or _m5.get("video_model")):
+        _hg_model_put(video_id, _m5)
+        _hg_sd("MODEL v5 first ok vid=%s rows=%d" % (
+            str(video_id)[-8:], len(_m5.get("video_list") or [])))
+        return _m5
     # ★ 2026-11-27: App 通道处于熔断期(连续空 200)时直接走 V5，省掉一轮注定失败的签名
     #   (实测每集能省 1~3s)。熔断仍按原逻辑自愈，V5 万一失手还会回到 App 通道再确认一次。
     if _hg_app_down():
@@ -9799,6 +9816,12 @@ def _hg_api_call(path, params=None, config=None, timeout=15):
             "sdk-version": "2",
             "passport-sdk-version": "50561",
         }
+        # ★ 2026-12-13 修复「只有前3集/无后续集数」：六神全套签名(gorgon/helios/
+        #   tt-dt)已被服务端拒(Code 110001 未知异常)，导致详情主通道恒失败、回退
+        #   官网 DASH 只剩前 3 集。video_model 通道实测只有 hiker 精简签名
+        #   (khronos/ladon/argus/ss-req-ticket)能拿到 code:0 全量详情(36KB)。
+        #   两个 host 都先试六神(兼容老版本)，全失败后统一走 hiker 精简签名兜底。
+        hiker_payload = None
         for host in (_HG_API_HOST, _HG_API_HOST_ALT):
             try:
                 signed_headers, signed_url = _core_sixgod(
@@ -9811,6 +9834,30 @@ def _hg_api_call(path, params=None, config=None, timeout=15):
                 continue
             if isinstance(payload, Mapping) and payload.get("code") == 0:
                 return payload
+        # hiker 精简签名兜底（与 _video_model_single 同源的签名原语）
+        try:
+            dk = str(devices.get("device_id") or "")
+            ik = str(devices.get("install_id") or "")
+            hq = _hiker_query(query)
+            hheaders = {
+                "User-Agent": APP_UA,
+                "Accept": "application/json; charset=utf-8,application/x-protobuf",
+                "sdk-version": "2",
+            }
+            hheaders.update(_dm_sign_headers(hq, b"", dk, ik, 8662, 1611921764))
+            for host in (_HG_API_HOST, _HG_API_HOST_ALT):
+                try:
+                    response = _gget("https://%s%s?%s" % (host, path, hq),
+                                     headers=hheaders, timeout=timeout)
+                    if int(getattr(response, "status_code", 0) or 0) != 200:
+                        continue
+                    payload = _json_response(response, "https://%s%s" % (host, path))
+                    if isinstance(payload, Mapping) and payload.get("code") == 0:
+                        return payload
+                except Exception:
+                    continue
+        except Exception:
+            pass
     except Exception:
         pass
     return None
@@ -13631,6 +13678,36 @@ class Spider(_BaseSpider):
                 "http://127.0.0.1:%d/hg.mp4?vid=%s&q=%s&sid=%s&did=%s&iid=%s%s"
                 % (port, vid, q, sid, did, iid, next_qs)
             )
+            # ★ 2026-12-13 修复「首集连接超时」：
+            #   官方 py/红果短剧.py 的 playerContent 在**返回 URL 之前同步建好会话**，
+            #   其注释实测首集 1.11s。本版原先靠详情页 _warm_play 预热，_HG_LINE_WARM=False
+            #   时 playerContent 本身不预热；详情页预热一旦未命中（换集/详情命中磁盘缓存/
+            #   App 通道刚恢复），首集只能等 _serve 现建会话。
+            #   ★ 但**不能在这里直接建 session**：实测预建的 _StreamSession 放进缓存后，
+            #   _serve 命中这份 session 首次读块会 502 media read failed（预建线程与
+            #   _serve 并发触发同集预取/连接复用状态不一致）；而同一 session.url 直连上游
+            #   是 206 正常的。故这里只**预热 model**（真正慢的一步，V5 签名 0.57s）：
+            #   _serve 后续建会话时 model 命中缓存，只剩探 moov(约 0.17s) + 读首块，
+            #   首字节从 7.2s 降到 0.3s 量级，且不引入坏会话。
+            #   只预热用户真正点的这一集（不做逐线路投机，避免作者记录的 6~11 路抢带宽）。
+            try:
+                _pb_box = {}
+
+                def _prebuild(_v=vid, _did=did, _iid=iid):
+                    try:
+                        _pb_box["m"] = _video_model_cached(
+                            _v, {"device_id": _did, "install_id": _iid}, _burst=False)
+                    except Exception as _pe:
+                        _pb_box["e"] = str(_pe)[:80]
+
+                _t_pb = threading.Thread(target=_prebuild, daemon=True)
+                _t0 = time.time()
+                _t_pb.start()
+                _t_pb.join(4.0)
+                _hg_sd("PLAYER_WARM model wait=%.2f ok=%s err=%s" % (
+                    time.time() - _t0, "m" in _pb_box, _pb_box.get("e", "")))
+            except Exception:
+                pass
             try:
                 result.update(self._danmaku_payload(port, vid))
             except Exception:

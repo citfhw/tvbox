@@ -656,6 +656,40 @@ HOST_FALLBACKS = [
     "https://juzhi777.app",
 ]
 
+# 站点前置 TencentEdgeOne（猫云页）频率防护（#190，2026-12-13 实测）：
+#   正常请求 → 短时间十几~几十次连续 detail → 988B JS 混淆挑战页（`_0x649a`）
+#   → 继续打 → HTTP 567 + 「抱歉,您没有权限访问此页面」，冷却 60~90s 自动恢复。
+# 脚本表现：挑战页被当成 protobuf 解 → code=-1 → 详情空 / 播放空，用户侧就是「加载失败」。
+BLOCK_COOLDOWN = 20.0          # 命中拦截后这段时间只打主域 + 短超时，别再换 host 放大触发
+BLOCK_RETRY_DELAY = 1.2        # 命中当次退避一次再试（同 host）
+# 只回「播放令牌」不吐直链的密文线路前缀（站点 APP 私有播放器才解得开）
+TOKEN_PREFIX = ("JD-", "PAN0-", "PAN1-", "PAN2-", "PAN3-")
+
+
+def _is_block_page(code, payload):
+    """识别 EdgeOne/猫云 拦截页 与 JS 挑战页（既不是业务错误，也不是 protobuf）"""
+    try:
+        if code in (403, 429, 567):
+            return True
+        if code != 200 or not payload:
+            return False
+        head = payload[:2048]
+        if head[:1] != b"<":
+            return False
+        return (b"maoyun" in head or b"TencentEdgeOne" in head or b"_0x" in head
+                or "没有权限".encode("utf-8") in head
+                or b"<title>403" in head)
+    except Exception:
+        return False
+
+
+def _is_token_path(path):
+    """path 是否「播放令牌」而非直链"""
+    text = str(path or "")
+    if not text or text.startswith("http"):
+        return False
+    return text.startswith(TOKEN_PREFIX)
+
 # APP 内置常量
 SAFE_CODE = "ZU1DSFFWNENKMDYXVUQRN0ZJDUC4PQ=="
 SAFE_SECRET = "OC1A06E197EF10CF3F6058CA7A803B5E"
@@ -930,6 +964,8 @@ class Spider(BaseSpider):
         self.host = DEFAULT_HOST
         self._ssl_ctx = None
         self._session = None
+        self._blocked_until = 0.0     # EdgeOne 拦截冷却截止时间
+        self._line_cache = {}         # vid -> {"order": [source...], "map": {source: [path...]}}
         if requests is not None:
             try:
                 s = requests.Session()
@@ -1028,17 +1064,34 @@ class Spider(BaseSpider):
         body = _build_body(params, ts)
         query_params = raw_params if raw_params is not None else params
         hosts = [self.host] + [one for one in HOST_FALLBACKS if one != self.host]
+        # 冷却期内：只打主域、超时压短。被 EdgeOne 拦的时候换 host 只会放大触发，
+        # 而且详情页不能被 4 个坏域名拖十几秒。
+        cooling = self._blocked_until > time.time()
+        if cooling:
+            hosts = hosts[:1]
         for base in hosts:
-            timeout = 12
+            timeout = 3.0 if cooling else 12
             if deadline is not None:
                 rem = deadline - time.monotonic()
                 if rem <= 0.2:
                     break
-                timeout = min(12.0, max(1.5, rem))
+                timeout = min(timeout, max(1.5, rem))
             code, payload = self._post(base, path, query_params, body, timeout=timeout)
             if code == 200 and payload:
                 self.host = base
+                self._blocked_until = 0.0
                 return payload
+            if _is_block_page(code, payload):
+                # 命中拦截：同一 host 退避一次，成了就继续，别换 host 连打
+                self._blocked_until = time.time() + BLOCK_COOLDOWN
+                time.sleep(BLOCK_RETRY_DELAY)
+                tl = min(timeout, 6.0)
+                code, payload = self._post(base, path, query_params, body, timeout=tl)
+                if code == 200 and payload and not _is_block_page(code, payload):
+                    self._blocked_until = 0.0
+                    self.host = base
+                    return payload
+                break
         return b""
 
     @staticmethod
@@ -1273,6 +1326,7 @@ class Spider(BaseSpider):
 
         play_from = []
         play_url = []
+        line_map = {}
         for source in order:
             group = groups[source]
             if not group["eps"]:
@@ -1282,12 +1336,23 @@ class Spider(BaseSpider):
                 label = "%s-%d" % (label, len(play_from))
             entries = []
             for ep in group["eps"]:
-                entries.append("%s$%s" % (ep["name"], _b64e({"s": source, "p": ep["p"]})))
+                # v=vid：令牌线（JD- 等）取不到直链时，靠它在同集的其他线路里找可播地址
+                entries.append("%s$%s" % (ep["name"],
+                                          _b64e({"s": source, "p": ep["p"], "v": vid})))
             play_from.append(label)
             play_url.append("#".join(entries))
+            line_map[source] = [ep["p"] for ep in group["eps"]]
 
         if not play_from:
             return {"list": []}
+
+        # 线路表缓存（播放时兄弟线回退用）：只留最近 8 部，避免长会话涨内存
+        try:
+            self._line_cache[vid] = {"order": list(line_map.keys()), "map": line_map}
+            while len(self._line_cache) > 8:
+                self._line_cache.pop(next(iter(self._line_cache)))
+        except Exception:
+            pass
 
         item = {
             "vod_id": vid,
@@ -1309,27 +1374,70 @@ class Spider(BaseSpider):
     def playerContent(self, flag, id, vipFlags=None):
         deadline = time.monotonic() + 12.0
         header = {"User-Agent": "okhttp/3.12.1"}
+        fail = {"parse": 0, "url": "", "header": header}
         raw_id = _t(id)
         if "$" in raw_id:
             raw_id = raw_id.split("$", 1)[-1].strip()
         try:
             payload = _b64d(raw_id)
         except Exception:
-            return {"parse": 0, "url": "", "header": header}
+            return fail
         source = _t(payload.get("s"))
         path = _t(payload.get("p"))
         if not source or not path:
-            return {"parse": 0, "url": "", "header": header}
+            return fail
 
+        url = self._usable_url(source, path, deadline)
+        if url:
+            return {"parse": 0, "url": url, "header": header}
+
+        # 令牌线（JD4K-可下载 等）：站点只回 `JD-xxxx` 播放令牌，直链在 APP 私有播放器里，
+        # videoUsableUrl 原样回令牌 → TVBox 拿不到流。这里退到「同一集的兄弟线路」，
+        # 用户在列表里点这条线仍能看（换源，不是黑屏）。（#190）
+        alt = self._sibling_url(_t(payload.get("v")), source, path, deadline)
+        if alt:
+            return {"parse": 0, "url": alt, "header": header}
+        return fail
+
+    def _usable_url(self, source, path, deadline=None):
+        """调 videoUsableUrl 换直链；令牌/空/非 http 一律返回 ""。"""
         params = {"vodPlayFrom": source, "playUrl": urllib.parse.quote(path, safe="")}
         result = self._api("/api/proto/v5/videoUsableUrl", params, "url", deadline=deadline)
         if "error" in result:
-            return {"parse": 0, "url": "", "header": header}
-        fields = result.get("fields") or {}
-        url = _str(fields, 1)
+            return ""
+        url = _str(result.get("fields") or {}, 1)
         if not url.startswith("http"):
-            return {"parse": 0, "url": "", "header": header}
-        return {"parse": 0, "url": url, "header": header}
+            return ""
+        return url
+
+    def _sibling_url(self, vid, source, path, deadline=None):
+        """同剧同集的兄弟线路回退：最多试 2 条，跳过令牌线与自身。"""
+        if not vid:
+            return ""
+        ent = self._line_cache.get(vid)
+        if not ent:
+            return ""
+        paths = ent["map"].get(source) or []
+        idx = 0
+        if path in paths:
+            idx = paths.index(path)
+        tried = 0
+        for other in ent["order"]:
+            if other == source or tried >= 2:
+                continue
+            cand = ent["map"].get(other) or []
+            if not cand:
+                continue
+            cand_path = cand[idx] if idx < len(cand) else cand[0]
+            if cand_path == path or _is_token_path(cand_path):
+                continue
+            tried += 1
+            if deadline is not None and deadline - time.monotonic() < 1.0:
+                break
+            url = self._usable_url(other, cand_path, deadline)
+            if url:
+                return url
+        return ""
 
 
 def _b64e(obj):

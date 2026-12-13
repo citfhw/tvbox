@@ -1409,11 +1409,47 @@ import sys
 import time
 import requests
 from base64 import b64decode, b64encode
-from Crypto.Hash import MD5
+# 2026-12-13 修复：MD5 / pyquery 改为「可选依赖 + 标准库兜底」。
+# TVBox/OK 影视的 Chaquopy 环境常不带 pycryptodome / pyquery；原版是硬导入，
+# 缺库时整个源 import 即失败（壳里表现为该源完全不可用）。这里只用来算接口
+# 签名(sign)与剥简介 HTML，标准库 hashlib / re+html 完全等价。
+try:
+    from Crypto.Hash import MD5
+except Exception:  # 无 pycryptodome → 用 hashlib.md5 提供同名接口
+    import hashlib as _hashlib
+
+    class _MD5Shim(object):
+        def __init__(self):
+            self._h = _hashlib.md5()
+
+        def update(self, data):
+            self._h.update(data)
+            return self
+
+        def hexdigest(self):
+            return self._h.hexdigest()
+
+        def digest(self):
+            return self._h.digest()
+
+    class _MD5Module(object):
+        @staticmethod
+        def new(data=None):
+            m = _MD5Shim()
+            if data:
+                m.update(data)
+            return m
+
+    MD5 = _MD5Module
 try:
     from pyquery import PyQuery as pq
-except ImportError:
+except Exception:
     pq = None
+
+    def _strip_html_text(s):
+        """pq 缺失时的兜底：去 HTML 标签 + 反转义实体，等价 pq(pq(s).text()).text()。"""
+        import html as _html
+        return _html.unescape(re.sub(r'<[^>]+>', '', str(s or ''))).strip()
 sys.path.append('..')
 try:
     from base.spider import Spider
@@ -1747,10 +1783,33 @@ class Spider(Spider):
             'vod_actor': v.get('vod_actor'),
             'vod_director': v.get('vod_director'),
             'vod_pic': v.get('vod_pic') or v.get('vod_pic_thumb'),
-            'vod_content': pq(pq(v.get('vod_content','无') or '无').text()).text()
+            # 2026-12-13 修复：pyquery 缺失时 pq 为 None，直接调用会抛
+            # TypeError 并被 safe_api 吞成空详情（表现为详情页打不开）。
+            'vod_content': (pq(pq(v.get('vod_content', '无') or '无').text()).text()
+                            if pq is not None
+                            else _strip_html_text(v.get('vod_content', '无') or '无'))
         }
+        # ★ 2026-12-13 线路排序(纯数据驱动, 不写死任何站点/域名):
+        #   站点给的 urls[].url 只有两种形态——
+        #     ① 明文 http(s)://...m3u8 : 可直连播放, 中转挂了也能退直链, 排前;
+        #     ② 形如 NBY-XXXX|<md5> 的密文 token : 只能靠站点 parse_urls 中转解密,
+        #        中转一挂整条线就废, 排后(仍保留, 中转恢复后照样能放)。
+        #   用户最先点的就是第一条线路, 所以把「确定性可播」的排前面。
+        _pl = list(v.get('vod_play_list') or [])
+
+        def _line_needs_transit(_ln):
+            _us = _ln.get('urls') or []
+            _u0 = ''
+            if isinstance(_us, list) and _us and isinstance(_us[0], dict):
+                _u0 = str(_us[0].get('url') or '')
+            return 0 if _u0.startswith('http') else 1
+
+        try:
+            _pl.sort(key=_line_needs_transit)   # 稳定排序: 同组保持站点原序
+        except Exception:
+            pass
         n,p=[],[]
-        for o,i in enumerate(v.get('vod_play_list') or []):
+        for o,i in enumerate(_pl):
             n.append(f"线路{o+1}({i.get('flag')})")
             c=[]
             for j in i.get('urls'):
@@ -1784,21 +1843,81 @@ class Spider(Spider):
                 id = _ep_t
         ids=json.loads(self.d64(id))
         url=ids['url']
-        if isinstance(ids['p'],list) and len(ids['p']):
-            # 必须拼成 "名称$地址#名称$地址" 的字符串。
-            # 原来这里返回的是 list(['解析1', url, ...])，壳只认字符串 -> 这条线路直接播放失败。
-            url='#'.join(
-                "解析%d$%s&data=%s" % (i+1, self.getProxyUrl(),
-                                     self.e64(json.dumps({'url':ids['url'],'p':x,
-                                                          'r':ids.get('r'),'u':ids.get('u')})))
-                for i,x in enumerate(ids['p'])
-            )
         h={}
         if ids.get('r'):
             h['Referer'] = ids['r']
         if ids.get('u'):
             h['User-Agent'] = ids['u']
-        return  {'parse': 0, 'url': url, 'header': h}
+        # ★ 2026-12-13 修复「所有线路播放地址加载失败」（对照官方 csp_AppRJ = jar/spider.jar
+        #   反编译 spcom/github/catvod/spider/AppRJ.java 的 playerContent）：
+        #   官方是**同步**调取流接口(parse_urls 前缀 + url -> JSON{url,UA})，拿到真实 m3u8
+        #   直链后 `parse=0` 直接交给播放器（再挂 appdanmu 弹幕），全程不经壳代理。
+        #   本版原先把取流推给 localProxy(302)，并把 "解析N$代理&data=<b64>" 串塞进 url ——
+        #   但 FongMi/OK 壳的 UrlAdapter 只认「单个 URL 字符串」或「[名称,地址,...] 成对数组」，
+        #   不认这种"解析串"，每条线路都被当成一个坏 URL，于是**全部加载失败**。
+        #   现改成与官方一致：同步取真实直链，parse=0 直出。
+        _pfx_list = ids['p'] if isinstance(ids.get('p'), list) else (
+            [ids['p']] if ids.get('p') else [])
+        _raw_url = str(ids.get('url') or '')
+        _real_url = ''
+        _real_ua = ids.get('u') or ''
+        # 密文 token 线只有中转能解 -> 值得多等; 明文线不必久等(可退直链)
+        _token_line = bool(_raw_url) and not _raw_url.startswith('http')
+        _to = 6.0 if _token_line else 2.5
+        for _pfx in _pfx_list:
+            try:
+                # ★ 官方 AppRJ 的取流串是 `前缀 + url + "&sign=" + md5(密钥+ts) + "&timestamp=" + ts`。
+                #   之前漏了 sign/timestamp —— 中转若校验签名就会直接 4xx, 即便恢复也取不到流。
+                _ts = str(int(time.time()))
+                _m = MD5.new()
+                _m.update(("7gp0bnd2sr85ydii2j32pcypscoc4w6c7g5spl" + _ts).encode('utf-8'))
+                _full = "%s%s&sign=%s&timestamp=%s" % (_pfx, _raw_url, _m.hexdigest(), _ts)
+                _rj = self.fetch(_full, headers=h, timeout=_to).json()
+            except Exception:
+                continue
+            _u = _rj.get('url') or (_rj.get('data') or {}).get('url') or ''
+            if _u and str(_u).startswith('http'):
+                _real_url = str(_u)
+                _real_ua = _rj.get('UA') or _rj.get('ua') or _real_ua
+                break
+        if _real_url:
+            h2 = dict(h)
+            if _real_ua:
+                h2['User-Agent'] = _real_ua
+            # 直链带 time 签名, 有时效 -> 标记 _volatile, 不进播放缓存(见 playerContent)
+            return {'parse': 0, 'url': _real_url, 'header': h2, '_volatile': True}
+        # ★ 2026-12-13 修复「所有线路播放地址加载失败」的第二半(对照官方 csp_AppRJ 实测):
+        #   站点 parse_urls 指向的 api.nbyjson.top:7788 只是「去广告中转」(/api/adv/?key=&url=),
+        #   它现在 502 / 读超时, 但**上游明文 m3u8 本身完全可直连播放**:
+        #   实测 v.lfthirtytwo.com 的 index.m3u8 -> 200 + master -> 分片 200 / video/mp2t / 800KB。
+        #   官方拿到中转结果后也是 parse=0 直接把真实地址交给播放器, 播放器自己发 Range;
+        #   所以中转挂了没有理由让整条线判死 —— 直接把原始地址交出去, 有广告就交给播放器的
+        #   rules 去拦, 能播 > 不能播。仅对**明文直链**生效; 密文 token 没有可退的地址。
+        if _raw_url.startswith('http'):
+            h2 = dict(h)
+            if _real_ua:
+                h2['User-Agent'] = _real_ua
+            return {'parse': 0, 'url': _raw_url, 'header': h2, '_volatile': True}
+        # 取流接口全失败: 壳若有 getProxyUrl，退回「解析串」(少数支持 localProxy 的壳可再试)；
+        # 没有 getProxyUrl(或该壳不认解析串) 时直接给空 url + 原因，让播放器明确报错，
+        # 而不是把壳不认的串丢过去(那只会显示"加载失败"且看不出原因)。
+        _gp = getattr(self, 'getProxyUrl', None)
+        _px = ''
+        if callable(_gp):
+            try:
+                _px = _gp() or ''
+            except Exception:
+                _px = ''
+        if _pfx_list and _px:
+            url=[]
+            for i,x in enumerate(_pfx_list):
+                up={'url':ids['url'],'p':x,'r':ids.get('r'),'u':ids.get('u')}
+                url.extend(["解析%d" % (i+1), "%s&data=%s" % (_px, self.e64(json.dumps(up)))])
+            return  {'parse': 0, 'url': url, 'header': h, '_volatile': True}
+        return {'parse': 0, 'url': '', 'header': h,
+                'msg': ('该线路是密文 token，只能靠站点中转解密，当前中转不可用(502/超时)，请换其他线路'
+                        if _token_line else '解析接口暂不可用(站点取流服务 502)'),
+                '_volatile': True}
 
     def playerContent(self, *args, **kwargs):
         # 播放结果短 TTL 缓存: 重进同一集/来回切换免重复解析(2026-10-24 存优)
@@ -1811,7 +1930,10 @@ class Spider(Spider):
             pass
         _res = self._playerContent_raw(*args, **kwargs)
         try:
-            if isinstance(_res, dict) and _res.get('parse') == 0 and _res.get('url'):
+            # 真实直链带 time 签名有时效，缓存 300s 内可能已失效 -> 打了 _volatile 的不缓存；
+            # 同时把内部标记 pop 掉，保证传给壳的 dict 干净。
+            _vol = bool(isinstance(_res, dict) and _res.pop('_volatile', False))
+            if isinstance(_res, dict) and _res.get('parse') == 0 and _res.get('url') and not _vol:
                 self._play_cache_put(_pk, _res)
         except Exception:
             pass
@@ -1845,8 +1967,24 @@ class Spider(Spider):
             h['Referer'] = data['r']
         if data.get('u'):
             h['User-Agent'] = data['u']
-        res=self.fetch(f"{data['p']}{data['url']}",headers=h).json()
-        url=res.get('url') or res['data'].get('url')
+        # ★ 2026-12-13: 与 _playerContent_raw 同口径 —— 取流串必须带 sign/timestamp
+        #   (官方 AppRJ: 前缀 + url + "&sign=md5(密钥+ts)&timestamp=ts")；
+        #   中转失败时明文线路直接 302 到原始地址，不再把空 Location 丢给播放器。
+        _raw = str(data.get('url') or '')
+        url = ''
+        try:
+            _ts = str(int(time.time()))
+            _m = MD5.new()
+            _m.update(("7gp0bnd2sr85ydii2j32pcypscoc4w6c7g5spl" + _ts).encode('utf-8'))
+            _full = "%s%s&sign=%s&timestamp=%s" % (data['p'], _raw, _m.hexdigest(), _ts)
+            res = self.fetch(_full, headers=h, timeout=6.0).json()
+            url = res.get('url') or (res.get('data') or {}).get('url') or ''
+        except Exception:
+            url = ''
+        if not url and _raw.startswith('http'):
+            url = _raw
+        if not url:
+            return [404, 'text/plain', None, {}]
         return [302,'video/MP2T',None,{'Location':url}]
 
     def liveContent(self, url):
