@@ -403,10 +403,21 @@ def _num(value):
         return 0.0
 
 
+# 线路改名（#94）：采集 API 下发的 vod_play_from 是 origin 缩写（bfzym3u8），
+# 实测 CDN s3.bfllvip.com / c1.rrcdnbf2.com / v.fengbao14.com 均为暴风资源。
+# playerContent 靠 id(URL) 寻址、flag 只做 playBits 标识，改名不影响取流。
+_LINE_NAME = {
+    'bfzym3u8': '暴风资源',
+}
+
+def _line_name(name):
+    return _LINE_NAME.get(name, name)
+
+
 def _split_flags(value):
     s = value or ''
     parts = s.split('$$$') if '$$$' in s else s.split(',')
-    return [p.strip() for p in parts if p.strip()]
+    return [_line_name(p.strip()) for p in parts if p.strip()]
 
 
 def _sort_items(raw, by):

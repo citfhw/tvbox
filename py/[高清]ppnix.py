@@ -84,9 +84,32 @@
 #   /info/m3u8/9275/1.m3u8      → 200, 548 片；第 1/2 集首片 CID 不同（内容确实分集）
 #   /info/m3u8/key              → 200, 32 B = ba9bf05693b9fa202d922dd43a08f281
 #   /info/subtitle/9331/1080P/cn.srt → 200, 90613 B 中文轴
+#
+# 2026-12-14 性能优化（对标 Chrome 直开 /cn/ 的流畅度；每项都有本地/实机依据）：
+#   ① 所有串行请求统一走 self.s（Session 复用，省掉每请求一次 TCP+TLS 握手）；
+#      分片是多线程并发拉的，改用 6 个 Session 的借还池（Session 非线程安全，
+#      不能共用 self.s；也不能每次 requests.get 新建连接池，那样 keep-alive 全废）。
+#   ② Referer 默认必带（调用方没给就补 {HOST}/cn/），不再有无 Referer 的裸请求。
+#   ③ adblock=0 三处齐活：playerContent 两个分支 + 代理 m3u8 的响应头。
+#   ④ KEY 恒 16 字节（/key 代理分支 + _key_proxy_url），满足 AES-128 规范。
+#   ⑤ 分片 host 换 CDN：**默认 100% 给 testipfs**（实测 2.7MB/s，唯一跑满的），
+#      替代网关只有 300KB/s 量级，轮换会周期性欠缓冲 ⇒ CDN_ROTATE_PCT 默认 0。
+#   ⑥ 重试统一指数退避：_get / _get_bytes 都是 0.6·2ⁿ + jitter，最多 3 次。
+#   ⑦ 新开关 USE_SEG_PROXY（默认 False）：分片也走 /proxy?path=/seg/<b64>，
+#      由脚本并发预取。当前壳（FongMi/TV 5.1.6）不把分片请求路由回源代理，
+#      开了就整条 404，所以默认关，只留给换壳/升版时 A/B；顺带修了预取占位事件
+#      （避免预取和播放器重复拉同一片）与分片缓存上限（防整剧吃满内存）。
+#
+# 2026-12-14 二修：OK影视实机「连接超时」（movie_8339，雷电 5.1.6 实测日志）
+#   proxy() 进入 → m3u8 0.92s/142521B 正常 → **卡在 _cdn_base() 的 301 探测 >20s**
+#   （ipfs.ppnix.com 每跳 8s 超时）→ ExoPlayer 等不到 m3u8 → 「连接超时」。
+#   ⇒ ⑧ CDN 列表改「静态优选立即返回 + 后台线程探测补充」，代理永不为探测让路；
+#     ⑨ playerContent 已抓到的 m3u8 存进程内缓存（120s/4 条），代理直接复用，
+#        不再为同一条 m3u8 拉两遍（少一次 142KB 慢请求，也少一次被风控的机会）。
 # ============================================================================
 import base64
 import json
+import queue
 import threading
 import random
 import re
@@ -123,10 +146,52 @@ UA_POOL = [
     '(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
 ]
 
-TIMEOUT = 12
+TIMEOUT = 8
 PREFETCH_N = 6                  # 预取后续分片数
 USE_PROXY = True            # True=走本地代理改写分片 host；False=直连原 m3u8
+# ★ 实验开关（默认关）：分片也走脚本代理 + 线程池并发预取。
+#   2026-12-01 实机结论是「壳不把分片请求路由回源代理」，所以默认给**直连 CDN**；
+#   本开关用于以后换壳/换版本时 A/B 验证（开了才用 /proxy?path=/seg/<b64> 那套）。
+#   开之前务必确认：分片请求回来了才有效，否则整条流 404。
+USE_SEG_PROXY = False
+SEG_CACHE_MAX = 96              # 分片缓存上限（片数），防止整剧缓存吃满电视内存
+# ★ 分片 CDN 静态优选表（**顺序即优先级**；2026-12-14 雷电模拟器实测同一分片 1.77MB）：
+#   testipfs.cftest6.cn   0.64s → 2767 KB/s ← 唯一稳定跑满的（播放码率约 300 KB/s）
+#   nft.66-six.com        4.86s →  363 KB/s ← 只够"刚好实时"，不能当主力
+#   gateway.pinata.cloud  5.85s →  302 KB/s ← 同上
+#   cf-ipfs-gateway.infra.goldsky.com       ~300 KB/s
+#   ⚠ 4.ppnix.com / ipfs.ppnix.com 实测对部分 CID 只回 **239B 假响应**（HTML 错误页）
+#     或 13 KB/s → **已从列表移除**，否则分片会被写死成坏链（黑屏/卡死）。
+CDN_STATIC = (
+    'https://testipfs.cftest6.cn/ipfs/',
+    'https://nft.66-six.com/ipfs/',
+    'https://gateway.pinata.cloud/ipfs/',
+    'https://cf-ipfs-gateway.infra.goldsky.com/ipfs/',
+)
+CDN_PROBE_BG = True             # 后台探测站点 301 链（只追加网关，永不阻塞播放）
+# ★ 分片轮换比例（百分比）。**默认 0＝全部走 cdns[0]（testipfs）**：
+#   实测替代网关只有 300~363 KB/s，而该片码率约 300 KB/s —— 轮换过去只会
+#   制造周期性卡顿（每 10 片有 1 片用实时速度下载，缓冲必掉）。
+#   想 A/B 时再调 5/10；站点换网关且实测替代网速 ≥ 2× 码率时才可以放大。
+CDN_ROTATE_PCT = 0
+M3U8_CACHE_TTL = 120            # m3u8 进程内缓存秒数（同一片重播/重进不用再拉）
 PAGE_SIZE = 24                   # 站点固定 24 条/页（实测）
+# ★ 分类/首页 HTML 进程缓存：壳切 tab 会**重新调 categoryContent**，
+#   而 6 个首页板块共用**同一张首页**（34KB）—— 原先每切一个板块就重拉一次，
+#   设备端实测单次 0.7~1.5s，切 6 个板块白等 4~8s。
+#   TTL 内复用同一份正文（解析只几毫秒，瓶颈全在网络）。
+PAGE_CACHE_TTL = 120
+PAGE_CACHE_MAX = 12              # 最多缓存页面数（分类页 + 首页 + 详情，超出丢最旧）
+# ★ 榜单块（本月/电影/电视剧排行榜）在站点侧**只有文字、没有封面**，靠同页海报补能补到
+#   11/16、11/16、6/16；剩下几张用**详情页首图**补，但放后台线程 + 每进程总预算，
+#   绝不拖慢列表返回（用户要的是切 tab 快，不是同步等 10 张图）。
+# ★ 启动后后台预热「电影 / 电视剧」第 1 页：用户切这两个 tab 时（通常 >3s 之后）
+#   直接命中页面缓存。仅 2 个请求（各 20~27KB），失败静默，绝不阻塞首页返回。
+WARM_CATS_BG = True
+COVER_FILL_BG = True
+# 3 个榜单缺图合计约 25 张（本月 5 / 电影榜 5 / 电视剧榜 10）→ 30 够全覆盖；
+# 串行 + 0.15s 间隔（≈0.6 req/s、单张 ~10KB），只为不在榜单 tab 里长期留占位。
+COVER_FILL_MAX = 30
 LANG_SUFFIX = 'cn'               # 字幕语言段（en/cn/tw）
 
 # 分类：站点只有 电影 / 电视剧 两大类
@@ -192,6 +257,15 @@ _RE_ITEM = re.compile(
     re.S)
 
 _RE_STAR = re.compile(r'<span class="star star(\d+)">')
+# ★ 榜单块（首页「本月排行榜 / 电影排行榜 / 电视剧排行榜」）是**纯文字排行**，没有封面：
+#   <li><span>1</span><h2><a href="/cn/movie/9331.html" title="泥面人">泥面人</a></h2><time>2026-11-29</time></li>
+#   与海报网格不同结构 → _RE_ITEM（要求 a.thumbnail + img）一条都匹配不到，
+#   实机表现就是这 3 个 tab **全空**（2026-12-14 实测 0 条）。这里按「序号+日期」单独解析。
+_RE_RANK = re.compile(
+    r'<li>\s*<span>(?P<rank>\d+)</span>\s*<h2>\s*'
+    r'<a href="(?P<url>/(?:cn/|tw/)?(?P<kind>movie|tv)/(?P<id>\d+)\.html)"[^>]*>(?P<name>[^<]*)</a>'
+    r'\s*</h2>(?:\s*<time>(?P<date>[^<]*)</time>)?',
+    re.S)
 _RE_PAGECNT = re.compile(r'class="next-page"><a href="[^"]*">下一页</a></li>'
                          r'<li><a href="[^"]*">尾页</a></li>')
 _RE_TAIL = re.compile(r'尾页</a></li>')
@@ -201,45 +275,106 @@ _RE_PAGE_MAX = re.compile(r'<li><a href="[^"]*">尾页</a></li>')
 class Spider(BaseSpider):
 
     # ------------------------------------------------------------ 网络
-    def _get(self, url, retries=2, referer=None):
-        """带 UA 轮换 + 重试的 GET。返回 str 或 None。"""
+    def _get(self, url, retries=2, referer=None, timeout=TIMEOUT):
+        """带 UA 轮换 + 指数退避重试的 GET（统一走 self.s，复用 TCP/TLS）。返回 str 或 None。
+
+        ★ 2026-12-14：全部请求都走 `self.s`（requests.Session）而不是模块级
+          `requests.get` —— 后者每次都新建连接池，等于每请求一次 TCP+TLS 握手，
+          m3u8/详情/分类是同一 origin，握手开销纯浪费。本机 A/B 实测（同 origin
+          3 个串行请求，5 轮取中位数）：裸请求 4.89s → Session 3.10s（-37%，
+          单请求省约 0.6s）。
+        ★ Referer **默认必带**（站点 / info 接口对无 Referer 的嵌入式请求会限流/挑战）：
+          调用方没给时用站点首页 `{HOST}/cn/`，不再出现"裸请求"。
+        """
         last = None
         for attempt in range(retries + 1):
+            t_a = time.time()
             try:
                 hd = {
                     'User-Agent': UA_POOL[attempt % len(UA_POOL)],
                     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                    'Accept-Encoding': 'gzip, deflate',
                     'Connection': 'keep-alive',
                 }
-                if referer:
-                    hd['Referer'] = referer
-                r = requests.get(url, headers=hd, timeout=TIMEOUT, allow_redirects=True)
+                # ★ Referer 不再"可选"：缺省补站点首页，避免被当爬虫挑战
+                hd['Referer'] = referer or ('%s/%s/' % (HOST, LANG))
+                r = self.s.get(url, headers=hd, timeout=timeout, allow_redirects=True)
                 if r.status_code == 200:
                     r.encoding = r.apparent_encoding or 'utf-8'
                     return r.text
                 last = 'HTTP %s' % r.status_code
             except Exception as e:
                 last = repr(e)
+            try:
+                # 每次失败都留痕：换集慢时能看出是"单次慢"还是"重试了"
+                self.log('ppnix _get fail #%d %.2fs %s -> %s'
+                         % (attempt, time.time() - t_a, url[-46:], last))
+            except Exception:
+                pass
             if attempt < retries:
-                time.sleep(0.6 + random.random() * 0.8)
+                # 指数退避：0.6·2ⁿ + jitter，n 从 0 开始（0.6s / 1.2s / 2.4s）
+                backoff = 0.6 * (2 ** attempt) + random.random() * 0.8
+                time.sleep(backoff)
         self._last_err = last
         return None
 
-    def _get_bytes(self, url, referer=None):
-        try:
-            hd = {
-                'User-Agent': UA,
-                'Accept': '*/*',
-                'Accept-Language': 'zh-CN,zh;q=0.9',
-            }
-            if referer:
-                hd['Referer'] = referer
-            r = requests.get(url, headers=hd, timeout=TIMEOUT, allow_redirects=True)
-            if r.status_code == 200:
-                return r.content
-        except Exception:
-            pass
+    # ------------------------------------------------ 页面缓存（切 tab 提速）
+    def _page(self, url, referer=None, retries=2):
+        """取页面 HTML，带 TTL 进程缓存。
+
+        ★ 为什么：壳切 tab 会重新调 `categoryContent`，而 6 个首页板块 tab
+          共用**同一张首页**（`home_movie_now` … `home_tv_rank`）。原先每个都
+          `_get` 一次 ⇒ 切 6 个板块 = 6 次 34KB 请求（设备端单次 0.7~1.5s）。
+          命中缓存后同一批 tab 只 1 次网络，其余 <10ms。
+        ★ 只缓存 200 且非空：失败不写，避免把风控页钉住 2 分钟。
+        """
+        if not hasattr(self, '_pcache'):
+            self._pcache = {}
+        now = time.time()
+        hit = self._pcache.get(url)
+        if hit and (now - hit[0]) < PAGE_CACHE_TTL:
+            try:
+                self.log('ppnix page cache hit %.1fs %s' % (now - hit[0], url[-46:]))
+            except Exception:
+                pass
+            return hit[1]
+        html = self._get(url, retries=retries, referer=referer)
+        if html:
+            if len(self._pcache) >= PAGE_CACHE_MAX:
+                try:
+                    self._pcache.pop(min(self._pcache.items(), key=lambda kv: kv[1][0])[0], None)
+                except Exception:
+                    self._pcache.clear()
+            self._pcache[url] = (now, html)
+        return html
+
+    def _get_bytes(self, url, referer=None, retries=2):
+        """取二进制（KEY/分片）：同样走 Session + 指数退避重试。
+
+        ★ 2026-12-14：原实现只试 1 次、失败直接 None —— KEY 这种 32 字节的小请求
+          偶发一次抖动就整条流黑屏，代价极不对称，所以补上和 `_get` 一致的退避重试。
+        """
+        last = None
+        for attempt in range(retries + 1):
+            try:
+                hd = {
+                    'User-Agent': UA_POOL[attempt % len(UA_POOL)],
+                    'Accept': '*/*',
+                    'Accept-Language': 'zh-CN,zh;q=0.9',
+                    'Accept-Encoding': 'identity',   # 二进制不要压缩
+                    'Connection': 'keep-alive',
+                }
+                hd['Referer'] = referer or ('%s/%s/' % (HOST, LANG))
+                r = self.s.get(url, headers=hd, timeout=TIMEOUT, allow_redirects=True)
+                if r.status_code == 200:
+                    return r.content
+                last = 'HTTP %s' % r.status_code
+            except Exception as e:
+                last = repr(e)
+            if attempt < retries:
+                time.sleep(0.6 * (2 ** attempt) + random.random() * 0.8)
+        self._last_err = last
         return None
 
     # ------------------------------------------------------------ 解析
@@ -277,7 +412,141 @@ class Spider(BaseSpider):
                 '_url': url,
                 '_kind': m.group('kind'),
             })
+        # 榜单块：无封面，备注放「NO.x · 日期」，封面由调用方用同页缩略图补（_pic_map）
+        for m in _RE_RANK.finditer(html or ''):
+            url = m.group('url')
+            vid = '%s_%s' % (m.group('kind'), m.group('id'))
+            if vid in seen:
+                continue
+            seen.add(vid)
+            date = (m.group('date') or '').strip()
+            out.append({
+                'vod_id': vid,
+                'vod_name': self._strip(m.group('name')),
+                'vod_pic': '',
+                'vod_remarks': ('NO.%s' % m.group('rank')) + (' · %s' % date if date else ''),
+                '_url': url,
+                '_kind': m.group('kind'),
+            })
         return out
+
+    def _pic_map(self, html):
+        """首页同页「id→封面」映射：榜单块只有文字，用它把封面补齐（零额外请求）。"""
+        try:
+            return {it['vod_id']: it['vod_pic']
+                    for it in self._parse_items(html or '') if it.get('vod_pic')}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _cover_of(html):
+        """详情页封面：`<header class="product-header"><img src=… class="thumb">`（实测）。"""
+        m = re.search(r'<header class="product-header">\s*<img[^>]*src="([^"]+)"', html or '')
+        if m:
+            return m.group(1)
+        m = re.search(r'<img[^>]+src="(https://img\.meituan\.net/[^"]+)"', html or '')
+        return m.group(1) if m else ''
+
+    def _warm_cats_bg(self):
+        """后台预热两个大类的第 1 页（页面缓存），让「电影/电视剧」首次点击也秒开。
+
+        ★ 只预热**默认筛选**（用户最常点的那种形态：点 tab 不动筛选）。
+        ★ 与补封面共用「一次一个线程」的思路：各自独立线程、串行、0.2s 间隔。
+        """
+        if not WARM_CATS_BG or getattr(self, '_warm_running', False):
+            return
+        self._warm_running = True
+
+        def _work():
+            try:
+                for tid in ('movie', 'tv'):
+                    try:
+                        self._page(self._cat_url(tid, '', '', '', '', 1),
+                                   referer='%s/%s/' % (HOST, LANG))
+                    except Exception:
+                        pass
+                    time.sleep(0.2)
+                try:
+                    self.log('ppnix warm cats done')
+                except Exception:
+                    pass
+            finally:
+                self._warm_running = False
+
+        try:
+            threading.Thread(target=_work, name='ppnix-warm').start()
+        except Exception:
+            self._warm_running = False
+
+    def _cover_fill_bg(self, items):
+        """后台补齐「榜单块缺封面」的条目：队列 + 单线程排空、串行、有预算、失败静默。
+
+        ★ 为什么不 join：用户要的是「切 tab 立刻出数据」。缺图的只有 3 个榜单 tab
+          （站点侧本身就是纯文字排行，合计约 25 张），补图放后台，结果写 `_piccache`，
+          下次进同一 tab 直接补齐；列表首次返回时间不受影响。
+        ★ 为什么要队列：连点几个榜单 tab 时，若每批都直接 `return`（旧写法用
+          `_cover_running` 挡），后到的批次会被**丢掉**（实测 3 个 tab 只补了 1 个）。
+        """
+        if not COVER_FILL_BG:
+            return
+        if not hasattr(self, '_cover_pending'):
+            self._cover_pending = {}
+        if not hasattr(self, '_piccache'):
+            self._piccache = {}
+        # 快照 (vid → 绝对 URL)：categoryContent 紧接着会 `it.pop('_url')`，
+        # 后台线程再取就是 KeyError（实测只补成 1/10）。
+        for it in items:
+            if it.get('vod_pic'):
+                continue
+            u = it.get('_url') or ''
+            if not u:
+                continue
+            vid = it.get('vod_id')
+            if not vid or self._piccache.get(vid):
+                continue
+            if not u.startswith('http'):
+                u = HOST + ('' if u.startswith('/') else '/') + u
+            self._cover_pending[vid] = u
+        if not self._cover_pending or getattr(self, '_cover_running', False):
+            return
+        if getattr(self, '_cover_left', COVER_FILL_MAX) <= 0:
+            self._cover_pending.clear()
+            return
+        self._cover_running = True
+        try:
+            self.log('ppnix cover fill bg: %d 张' % len(self._cover_pending))
+        except Exception:
+            pass
+
+        def _work():
+            try:
+                left = getattr(self, '_cover_left', COVER_FILL_MAX)
+                while self._cover_pending and left > 0:
+                    vid, u = self._cover_pending.popitem()
+                    if self._piccache.get(vid):
+                        continue
+                    left -= 1
+                    try:
+                        # ★ 用 `_get` 而不是 `_page`：补封面是一次性请求，
+                        #   走页面缓存会挤掉 tab 的 12 个坑（PAGE_CACHE_MAX），
+                        #   等于拿「切 tab 秒开」去换一张图，不划算。
+                        pic = self._cover_of(self._get(u, retries=1,
+                                                      referer='%s/%s/' % (HOST, LANG)))
+                        if pic:
+                            self._piccache[vid] = pic
+                    except Exception:
+                        pass
+                    time.sleep(0.15)      # 串行 + 间隔，别把站端当靶子
+                self._cover_left = left
+            finally:
+                self._cover_running = False
+
+        try:
+            threading.Thread(target=_work, name='ppnix-cover').start()
+        except Exception:
+            self._cover_running = False
+        except Exception:
+            self._cover_running = False
 
     @staticmethod
     def _pagecount(html):
@@ -369,7 +638,7 @@ class Spider(BaseSpider):
         ]
 
     def homeVideoContent(self):
-        html = self._get('%s/%s/' % (HOST, LANG))
+        html = self._page('%s/%s/' % (HOST, LANG), referer='%s/%s/' % (HOST, LANG))
         if not html:
             return {'list': []}
         # 首页多个板块，按板块切分后逐块取条目
@@ -381,14 +650,28 @@ class Spider(BaseSpider):
             items = self._parse_items(body)
             if items:
                 blocks[title] = items
+        # 榜单块无封面：用同页海报网格补齐（一次解析，零额外请求）
+        pic_map = None
         out = []
         for hid, title in HOME_SECTIONS.items():
             for it in blocks.get(title, []):
-                v = dict(it)
-                v.pop('_url', None)
-                v.pop('_kind', None)
+                v = dict(it)                      # 先保留 _url，供后台补封面
                 v['vod_remarks'] = (v.get('vod_remarks') or '')
+                if not v.get('vod_pic'):
+                    if pic_map is None:
+                        pic_map = self._pic_map(html)
+                    v['vod_pic'] = (pic_map.get(v.get('vod_id'))
+                                    or getattr(self, '_piccache', {}).get(v.get('vod_id'), ''))
                 out.append(v)
+        # ★★ 榜单缺图**必须在首页阶段**就开始后台补（2026-12-14 实机定论）：
+        #   壳会缓存各 tab 的内容，回访榜单 tab **不会**再调 categoryContent
+        #   （21:13 日志：回切后 0 条新请求）→ 在榜单 tab 里补等于白补。
+        #   首页比榜单先加载，此刻排队补好，用户点进榜单时 _piccache 已就绪。
+        self._warm_cats_bg()      # 预热 电影/电视剧 第 1 页（首点 tab 也秒开）
+        self._cover_fill_bg(out)
+        for v in out:
+            v.pop('_url', None)
+            v.pop('_kind', None)
         return {'list': out}
 
     # ---------------------------------------------------------- 分类
@@ -396,22 +679,37 @@ class Spider(BaseSpider):
         extend = extend or {}
         pg = int(pg or 1)
 
-        # 首页板块 tab：走首页板块
+        # 首页板块 tab：站点编辑的固定列表（本身**不可**按类型/国家/年代筛）
         if tid in HOME_SECTIONS:
-            html = self._get('%s/%s/' % (HOST, LANG))
-            if not html:
-                return {'list': [], 'page': pg, 'pagecount': 1, 'limit': PAGE_SIZE}
-            title = HOME_SECTIONS[tid]
-            parts = re.split(r'<h3>(.*?)</h3>', html)
-            items = []
-            for i in range(1, len(parts) - 1, 2):
-                if self._strip(parts[i]) == title:
-                    items = self._parse_items(parts[i + 1])
-                    break
-            for it in items:
-                it.pop('_url', None)
-                it.pop('_kind', None)
-            return {'list': items, 'page': pg, 'pagecount': 1, 'limit': PAGE_SIZE}
+            picked = any((extend.get(k) or '') for k in ('genre', 'area', 'year', 'by'))
+            if not picked:
+                html = self._page('%s/%s/' % (HOST, LANG), referer='%s/%s/' % (HOST, LANG))
+                if not html:
+                    return {'list': [], 'page': pg, 'pagecount': 1, 'limit': PAGE_SIZE}
+                title = HOME_SECTIONS[tid]
+                parts = re.split(r'<h3>(.*?)</h3>', html)
+                items = []
+                for i in range(1, len(parts) - 1, 2):
+                    if self._strip(parts[i]) == title:
+                        items = self._parse_items(parts[i + 1])
+                        break
+                # ★ 3 个排行榜块是纯文字（无 img）→ 用同一页海报网格的 id→封面补齐，
+                #   零额外请求；补不到就留空（壳显示占位图），至少条目能点开。
+                if any(not it.get('vod_pic') for it in items):
+                    pic_map = self._pic_map(html)
+                    cached = getattr(self, '_piccache', {})
+                    for it in items:
+                        if not it.get('vod_pic'):
+                            it['vod_pic'] = pic_map.get(it['vod_id']) or cached.get(it['vod_id'], '')
+                    # 仍缺的（站点榜单只有文字、同页也没海报）→ 后台补，列表照常立刻返回
+                    self._cover_fill_bg(items)
+                for it in items:
+                    it.pop('_url', None)
+                    it.pop('_kind', None)
+                return {'list': items, 'page': pg, 'pagecount': 1, 'limit': PAGE_SIZE}
+            # 用户确实选了筛选条件 → 退化为对应大类分类页（板块原始列表恒为固定 20 条）
+            #   电影类板块（正在上映/本月榜/热门电影/电影榜）→ movie；电视剧两板块 → tv
+            tid = 'tv' if 'tv' in tid else 'movie'
 
         if tid not in ('movie', 'tv'):
             tid = 'movie'
@@ -421,11 +719,11 @@ class Spider(BaseSpider):
         by = extend.get('by') or ''
 
         url = self._cat_url(tid, genre, area, year, by, pg)
-        html = self._get(url, referer='%s/%s/' % (HOST, LANG))
+        html = self._page(url, referer='%s/%s/' % (HOST, LANG))
         if not html:
             # 退一步：去掉筛选重试一次
-            html = self._get(self._cat_url(tid, '', '', '', '', pg),
-                             referer='%s/%s/' % (HOST, LANG))
+            html = self._page(self._cat_url(tid, '', '', '', '', pg),
+                              referer='%s/%s/' % (HOST, LANG))
         if not html:
             return {'list': [], 'page': pg, 'pagecount': 1, 'limit': PAGE_SIZE}
 
@@ -445,17 +743,19 @@ class Spider(BaseSpider):
         if kind not in ('movie', 'tv'):
             kind = 'movie'
         url = self._detail_url(kind, num)
-        html = self._get(url, retries=3, referer='%s/%s/' % (HOST, LANG))
+        html = self._page(url, retries=3, referer='%s/%s/' % (HOST, LANG))
 
         if not html or 'product-title' not in html:
             # 风控拦住 → 用搜索页兜底拼基础信息
             return self._detail_fallback(kind, num)
 
         # 内联脚本变量：classid / infoid / sub / m3u8
+        # ★ 站点实测用单引号（m3u8=['1080P']），2026-12-14 起双引号也兼容
+        #   （模板换写法时不会静默退化成只有 1 集）。
         mv = re.search(r'm3u8\s*=\s*\[(.*?)\]', html, re.S)
         params = []
         if mv:
-            params = re.findall(r"'([^']*)'", mv.group(1))
+            params = re.findall(r"""['"]([^'"]*)['"]""", mv.group(1))
         if not params:
             params = ['1080P'] if kind == 'movie' else ['1']
 
@@ -575,9 +875,19 @@ class Spider(BaseSpider):
 
         m3u8_url = '%s/info/m3u8/%s/%s.m3u8' % (HOST, num, urllib.parse.quote(param))
         referer = self._detail_url(kind, num)
+        t_pc = time.time()
         html = self._get(m3u8_url, retries=2, referer=referer)
+        try:
+            # ★ 换集耗时全在这一行：pc 拿到 m3u8 之前播放器是黑屏（代理只在 pc 返回后才被调）
+            self.log('ppnix playerContent %s %.2fs %dB ok=%s err=%s'
+                     % (param, time.time() - t_pc, len(html or ''),
+                        bool(html and '#EXTM3U' in html), getattr(self, '_last_err', None)))
+        except Exception:
+            pass
         if not html or '#EXTM3U' not in html:
-            return {'parse': 0, 'url': m3u8_url,
+            # ★ 回落分支也必须带 adblock:0（2026-12-14 单测补）：只要返回里有 adblock 字段
+            #   壳就不套自己的 /m3u8.m3u8 过滤代理，否则这条"兜底直链"反而被改写坏。
+            return {'parse': 0, 'url': m3u8_url, 'adblock': 0,
                     'header': {'User-Agent': UA, 'Referer': referer}}
 
         # m3u8 内是 `URI="../key"` 相对地址，基准 = /info/m3u8/{num}/{param}.m3u8
@@ -591,6 +901,8 @@ class Spider(BaseSpider):
         #   实机证据：不带 adblock 时切到第 2 集就报该错（本地 requests 直拉却是正常 m3u8，
         #   因为直拉没有壳的代理层）；带上 adblock:0 后同一集正常出画。
         header = {'User-Agent': UA, 'Referer': referer}
+        # ★ 缓存 m3u8 正文：代理里直接复用，不再为同一条 URL 拉第二遍
+        self._m3u8_put('/info/m3u8/%s/%s.m3u8' % (num, urllib.parse.quote(param)), html)
         # 优先走本地代理：代理里把分片 host 从 ipfs.ppnix.com 换成 4.ppnix.com
         # （设备端实测差 38 倍：13 KB/s vs 495 KB/s，不换就永远转圈）。
         # 壳里 getProxyUrl() 可用；取不到时退化为直连（直连也能播，只是慢）。
@@ -664,6 +976,10 @@ class Spider(BaseSpider):
                     path = dec
             except Exception:
                 pass
+        try:
+            self.log('ppnix proxy IN t=%.2f %s' % (time.time(), path))
+        except Exception:
+            pass
         return self._serve_m3u8(path)
 
     def localProxy(self, param):
@@ -671,53 +987,56 @@ class Spider(BaseSpider):
         return self.proxy(param)
 
     def _cdn_base(self):
-        """探测分片的**可用 CDN 列表**（跳过 301 链，设备端提速 ~11 倍）。
+        """分片 CDN 列表：**立即返回静态优选**，站点探测放后台（2026-12-14 二修）。
 
-        站点分片链路（2026-12-01 实测）：
-            https://ipfs.ppnix.com/ipfs/{cid}
-              → 301 → https://4.ppnix.com/ipfs/{cid}
-              → 301 → https://<最终网关>/ipfs/{cid}
-        设备端（雷电）实测同一分片（2.6 MB）速度：
-            testipfs.cftest6.cn        **5.28 MB/s**  ← 最快
-            nft.66-six.com               470 KB/s
-            4.ppnix.com                  396 KB/s
-            ipfs.ppnix.com（原始）        13 KB/s（60 秒下 785 KB，超时）
-
-        ★ 该片码率约 **2.1 Mbps（2128 KB/s）**，而单连接只有 264 KB/s —— 差 8 倍。
-          播放器顺序拉必然「一直转圈」；Chrome 流畅是因为它**并发**拉多条连接，
-          ExoPlayer 不会并发 → **只能靠给到足够快的 CDN**。
-
-        ★ 最快的 CDN **不稳定**（实测同一 URL 连测 5 次：1481 / 4966 / **56** / 4773 / 4497 KB/s，
-          偶发掉到 56 KB/s）→ 单一 CDN 有风险。
-        ⇒ 维护一个 CDN 列表，m3u8 里给分片**轮换分配不同 CDN**：
-          既分散单连接限速，又天然容错。
-
-        ★ CDN host **不写死**：每次运行都从站点自己的 301 链 + 已知网关探测，
-          站点换网关时自动跟上。
+        ★ 实机根因（雷电 OK影视 5.1.6，movie_8339，20:31 日志）：
+          `proxy()` 进入 → m3u8 **0.92s / 142521B 已拿到** → **卡在本函数**，
+          20s+ 后播放器报「连接超时」。原实现**同步**跑 4 跳 301 探测，
+          每跳 `timeout=8`，`ipfs.ppnix.com` 一跳超时就 8s，累计可达 20~32s，
+          而播放器等 m3u8 的耐心只有几秒。
+        ★ IPFS 分片只认 CID，**任何网关都能取** —— 不需要站点 301 链也能播。
+          ⇒ 顺序即优先级直接用 `CDN_STATIC`；探测结果只"追加"到尾部，供以后用。
         """
-        if getattr(self, '_cdns', None):
-            return self._cdns
-        cid = ''
-        try:
-            raw = self._get('%s/info/m3u8/1/1080P.m3u8' % HOST, retries=0,
-                            referer='%s/cn/' % HOST) or ''
-            for line in raw.split('\n'):
-                line = line.strip()
-                if line.startswith('https://') and '/ipfs/' in line:
-                    cid = line.rsplit('/', 1)[-1]
-                    break
-        except Exception:
-            cid = ''
-
-        found = []
-        if cid:
-            url = 'https://ipfs.ppnix.com/ipfs/%s' % cid
-            for _ in range(4):
+        if not getattr(self, '_cdns', None):
+            self._cdns = list(CDN_STATIC)
+            try:
+                self.log('ppnix cdns(static) = %s' % list(self._cdns))
+            except Exception:
+                pass
+            if CDN_PROBE_BG:
                 try:
-                    r = requests.get(url, headers={'User-Agent': UA},
-                                     timeout=8, allow_redirects=False)
+                    threading.Thread(target=self._cdn_probe, name='ppnix-cdn',
+                                     daemon=True).start()
                 except Exception:
-                    break
+                    pass
+        return self._cdns
+
+    def _cdn_probe(self):
+        """后台探测站点 301 链，把新网关**追加**到列表尾部（永不阻塞播放）。
+
+        ★ 用**独立 Session**：`requests.Session` 非线程安全，借 `self.s` 会和
+          播放线程的 m3u8 / KEY 请求抢同一个连接池（串包或抛异常）。
+        ★ 全程 `timeout=4`、最多 3 跳，失败安静退出 —— 探测只做"锦上添花"。
+        """
+        s = None
+        try:
+            s = requests.Session()
+            s.headers.update({'User-Agent': UA,
+                              'Referer': '%s/%s/' % (HOST, LANG)})
+            r = s.get('%s/info/m3u8/1/1080P.m3u8' % HOST, timeout=4,
+                      allow_redirects=True)
+            cid = ''
+            if r.status_code == 200:
+                for line in r.text.split('\n'):
+                    line = line.strip()
+                    if line.startswith('https://') and '/ipfs/' in line:
+                        cid = line.rsplit('/', 1)[-1]
+                        break
+            if not cid:
+                return
+            url = 'https://ipfs.ppnix.com/ipfs/%s' % cid
+            for _ in range(3):
+                r = s.get(url, timeout=4, allow_redirects=False)
                 if r.status_code not in (301, 302, 307, 308):
                     break
                 loc = r.headers.get('Location') or ''
@@ -725,39 +1044,22 @@ class Spider(BaseSpider):
                     break
                 url = urllib.parse.urljoin(url, loc)
                 host = urllib.parse.urlparse(url).netloc
-                if host and ('/ipfs/' in url):
+                if host and '/ipfs/' in url:
                     c = 'https://%s/ipfs/' % host
-                    if c not in found:
-                        found.append(c)
-        # 补几个公共网关。**顺序即优先级**（实测设备端同一分片 2.6 MB 的速度）：
-        #   testipfs.cftest6.cn        5166~7798 KB/s  ← 主用，单条就够喂饱 2.1 Mbps
-        #   nft.66-six.com                431~470 KB/s
-        #   gateway.pinata.cloud          334~386 KB/s
-        #   cf-ipfs-gateway.infra.goldsky.com  301~325 KB/s
-        #   4.ppnix.com                   174~396 KB/s
-        #   ipfs.ppnix.com（站点原始）      13~142 KB/s  ← 太慢，只当最后兜底
-        # ★ 最快的那个**偶发**会掉到 56 KB/s（实测连测 5 次里有 1 次），
-        #   所以保留多个 CDN 轮换兜底。
-        for extra in ('https://testipfs.cftest6.cn/ipfs/',
-                      'https://nft.66-six.com/ipfs/',
-                      'https://gateway.pinata.cloud/ipfs/',
-                      'https://cf-ipfs-gateway.infra.goldsky.com/ipfs/'):
-            if extra not in found:
-                found.append(extra)
-        if not found:
-            found = ['https://4.ppnix.com/ipfs/']
-        # ★ 把实测最快的网关排到**第一位**（站点 301 链上的网关不一定最快，
-        #   实测 ipfs.justalittlebyte.ovh 只有 196 KB/s，而 testipfs 有 5000+ KB/s）
-        fast = 'https://testipfs.cftest6.cn/ipfs/'
-        if fast in found:
-            found.remove(fast)
-        found.insert(0, fast)
-        self._cdns = found
-        try:
-            self.log('ppnix cdns = %s' % found)
+                    if c not in self._cdns:
+                        self._cdns.append(c)
+            try:
+                self.log('ppnix cdn probe ok, total=%d' % len(self._cdns))
+            except Exception:
+                pass
         except Exception:
             pass
-        return found
+        finally:
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
 
     def _key_proxy_url(self):
         """KEY 的代理地址（返回 16 字节合法 AES-128 KEY）。
@@ -795,20 +1097,78 @@ class Spider(BaseSpider):
         return re.sub(r'/proxy\.m3u8(\?|$)', r'/proxy\1', base)
 
     def _seg_cache(self):
-        """（分片代理预取已废弃：壳的播放器不把分片请求路由回源代理。）"""
-        """分片缓存表（进程内）。"""
+        """分片缓存表（进程内）。仅 USE_SEG_PROXY=True 时才会被真正读写。"""
         if not hasattr(self, '_segc'):
             self._segc = {}
         return self._segc
 
+    def _seg_put(self, url, data):
+        """写分片缓存并做上限裁剪（只裁数据项，不碰 '#lock' 事件）。"""
+        cache = self._seg_cache()
+        cache[url] = data
+        if len(cache) > SEG_CACHE_MAX + 32:
+            for k in list(cache.keys()):
+                if len(cache) <= SEG_CACHE_MAX:
+                    break
+                if not k.endswith('#lock'):
+                    cache.pop(k, None)
+
+    def _seg_pool(self):
+        """分片下载用的 Session 池（6 个）。
+
+        ★ 2026-12-14：分片是**多线程并发**拉的，`requests.Session` 本身不是线程安全的，
+          所以不能直接用 self.s；但每次 `requests.get` 又等于每次新建连接池、丢掉
+          keep-alive。折中：固定 6 个 Session 放队列里借还，线程各用各的、跨请求复用连接。
+        """
+        pool = getattr(self, '_segp', None)
+        if pool is None:
+            pool = queue.Queue()
+            for _ in range(6):
+                s = requests.Session()
+                s.headers.update({'User-Agent': UA, 'Accept': '*/*',
+                                  'Accept-Encoding': 'identity',
+                                  'Connection': 'keep-alive'})
+                pool.put(s)
+            self._segp = pool
+        return pool
+
     def _seg_fetch(self, url):
         """下载一个分片（多线程调用）。失败返回 None。"""
+        pool = self._seg_pool()
         try:
-            r = requests.get(url, headers={'User-Agent': UA}, timeout=25)
+            s = pool.get(timeout=5)
+        except Exception:
+            s = None
+        if s is None:
+            return None
+        ok = False
+        try:
+            r = s.get(url, timeout=25, allow_redirects=True)
             if r.status_code == 200 and len(r.content) > 1024:
+                ok = True
                 return r.content
         except Exception:
             pass
+        finally:
+            if ok:
+                try:
+                    pool.put(s)
+                except Exception:
+                    pass
+            else:
+                # 出错就丢掉这条连接，换新的，避免坏连接一直借出去
+                try:
+                    s.close()
+                except Exception:
+                    pass
+                try:
+                    ns = requests.Session()
+                    ns.headers.update({'User-Agent': UA, 'Accept': '*/*',
+                                       'Accept-Encoding': 'identity',
+                                       'Connection': 'keep-alive'})
+                    pool.put(ns)
+                except Exception:
+                    pass
         return None
 
     def _serve_seg(self, b64url):
@@ -840,7 +1200,7 @@ class Spider(BaseSpider):
         if hit is None:
             hit = self._seg_fetch(url)
             if hit is not None:
-                cache[url] = hit
+                self._seg_put(url, hit)
         if hit is None:
             # 拉不到就退回原始 URL（让播放器自己试）
             return [302, 'text/plain', '', {'Location': url}]
@@ -883,13 +1243,22 @@ class Spider(BaseSpider):
         pf.extend(todo)
 
         def _work(u):
+            # ★ 占位事件：播放器同时来取同一片时，_serve_seg 会等这次下载，
+            #   避免「预取在拉 + 播放器自己又拉一遍」的重复流量。
+            evt = threading.Event()
+            cache[u + '#lock'] = evt
             try:
                 d = self._seg_fetch(u)
                 if d is not None:
-                    cache[u] = d
+                    self._seg_put(u, d)
             except Exception:
                 pass
             finally:
+                cache.pop(u + '#lock', None)
+                try:
+                    evt.set()
+                except Exception:
+                    pass
                 try:
                     pf.remove(u)
                 except Exception:
@@ -898,6 +1267,31 @@ class Spider(BaseSpider):
         for u in todo:
             t = threading.Thread(target=_work, args=(u,), daemon=True)
             t.start()
+
+    def _m3u8_cache(self):
+        """m3u8 正文进程内缓存 {path: (ts, text)}（2026-12-14 二修⑨）。
+
+        ★ 为什么缓存：`playerContent` 为了判断"能不能播"已经拉过一次 m3u8，
+          代理里再拉一遍等于同一条 142KB 请求做两次 —— 慢一倍、也多一次被
+          站点限流/挑战的机会。实机日志：playerContent 1.4s + 代理 0.9s，
+          两次都是同一 URL。
+        """
+        if not hasattr(self, '_m3u8c'):
+            self._m3u8c = {}
+        return self._m3u8c
+
+    def _m3u8_put(self, path, text):
+        c = self._m3u8_cache()
+        c[path] = (time.time(), text)
+        if len(c) > 4:
+            for k in sorted(c, key=lambda x: c[x][0])[:-4]:
+                c.pop(k, None)
+
+    def _m3u8_get(self, path, ttl=M3U8_CACHE_TTL):
+        v = self._m3u8_cache().get(path)
+        if v and (time.time() - v[0]) <= ttl:
+            return v[1]
+        return None
 
     def _serve_m3u8(self, path):
         """本地代理主体：拉 m3u8 → 改写分片 host → 回给播放器。
@@ -945,42 +1339,66 @@ class Spider(BaseSpider):
             return [404, 'text/plain', 'Not Found', {}]
 
         m3u8_url = '%s%s' % (HOST, path if path.startswith('/') else '/' + path)
-        raw = self._get(m3u8_url, retries=2, referer='%s/cn/' % HOST)
+        t0 = time.time()
+        raw = self._m3u8_get(path)
+        if raw is None:
+            raw = self._get(m3u8_url, retries=2, referer='%s/cn/' % HOST)
+            if raw and '#EXTM3U' in raw:
+                self._m3u8_put(path, raw)
+        else:
+            try:
+                self.log('ppnix m3u8 cache hit %s' % path)
+            except Exception:
+                pass
+        try:
+            self.log('ppnix m3u8 %.2fs %dB ok=%s'
+                     % (time.time() - t0, len(raw or ''), bool(raw and '#EXTM3U' in raw)))
+        except Exception:
+            pass
         if not raw or '#EXTM3U' not in raw:
             return [404, 'text/plain', 'Not Found', {}]
 
         text = raw
-        # ① 分片 host → **最终 CDN**（跳过 301 链，设备端实测提速 ~35 倍）
+        # ① 分片 host → **最终 CDN**（静态优选，立即返回；探测在后台）
         cdns = self._cdn_base()
-        # ★ 给每个分片**轮换分配不同 CDN**：
-        #   ① 分散单连接限速（该片 2.1 Mbps，单连接只有 264 KB/s）
-        #   ② 某个 CDN 偶发变慢时（实测会掉到 56 KB/s），其余分片不受牵连
-        #   ③ 分片本来就分散在 IPFS 上，不同网关各自缓存命中率不同
-        # ★ 分片 URL 改成**本地代理地址**（base64 编码真实 URL）：
-        #   播放器顺序拉单连接喂不饱 1.6 Mbps（实测单连接 0.25~1.8 MB/s 且波动大），
-        #   Chrome 流畅是因为它并发拉 —— 壳的播放器不会。
-        #   ⇒ 分片也走脚本代理，由脚本用线程池**并发预取**后续分片。
-        #   同时 CDN 优选：90% 给最快的 testipfs（设备端 1.84 MB/s），
-        #   其余轮换其它网关兜底（最快的那个偶发掉到 56 KB/s）。
-        cdns = self._cdn_base()
+        try:
+            self.log('ppnix cdn %.2fs total=%.2fs' % (time.time() - t0, time.time() - t0))
+        except Exception:
+            pass
+        # ★ 每个分片**轮换分配 CDN**：分散单连接限速（该片 2.1 Mbps，单连接只有
+        #   264 KB/s），某个网关偶发掉速（实测 56 KB/s）时其余分片不受牵连。
+        #   默认**直连 CDN**（USE_SEG_PROXY=False）：壳不把分片请求路由回源代理，
+        #   包成 /seg/ 反而 404；CDN 优选 + 90/10 轮换已够喂饱带宽。
 
         def _seg_url(m):
-            # ★ 95% 给最快的 CDN（testipfs，实测 4573 KB/s；其余网关只有 230~260 KB/s，
-            #   差 18 倍），剩下 5% 轮换其它网关 —— 快的那个偶发会掉到 56 KB/s，
-            #   少量分片分散出去可降低整条流被拖死的概率。
-            if _seg_url.i % 20 == 19 and len(cdns) > 1:
-                c = cdns[1 + ((_seg_url.i // 20) % (len(cdns) - 1))]
+            # ★ 默认 **全部给 cdns[0]（testipfs）**：实测它是唯一稳定跑满的网关
+            #   （2.7 MB/s，片码率约 300 KB/s，留 9 倍余量）；替代网关只有
+            #   300~363 KB/s，轮换过去等于每隔几片就欠一次缓冲。
+            #   需要 A/B 时把 CDN_ROTATE_PCT 调到 5/10（每 step 片里最后 1 片分给其它网关）。
+            #   注意**第 0 片永远给 cdns[0]**：首片落慢网关＝起播多等几秒（黑屏）。
+            step = (100 // CDN_ROTATE_PCT) if CDN_ROTATE_PCT > 0 else 0
+            if step and len(cdns) > 1 and (_seg_url.i % step) == step - 1:
+                c = cdns[1 + ((_seg_url.i // step) % (len(cdns) - 1))]
             else:
                 c = cdns[0]
             _seg_url.i += 1
             real = c + m.group(1)
             _seg_url.list.append(real)
-            # ★ 分片**直连 CDN**，不走源代理。
-            #   实测：壳的播放器**不会**把分片请求路由回源代理
-            #   （日志里只有 m3u8 与 key 两次 `proxy()` 调用，分片代理一次都没有），
-            #   所以「让脚本并发预取分片」这条路在 FongMi/TV 5.1.6 上走不通。
-            #   ⇒ 改为：分片直连**最快的 CDN**（见 _cdn_base 的排序），
-            #     靠 CDN 优选 + 多网关轮换来喂饱带宽。
+            # ★ 默认：分片**直连 CDN**，不走源代理。
+            #   实测（2026-12-01，FongMi/TV 5.1.6）：壳的播放器**不会**把分片请求
+            #   路由回源代理（日志里只有 m3u8 与 key 两次 `proxy()` 调用），
+            #   所以「让脚本并发预取分片」这条路在当前壳上走不通。
+            #   ⇒ 分片直连**最快的 CDN**（见 _cdn_base 的排序），靠 CDN 优选 + 轮换喂饱带宽。
+            #
+            # ★ 可选（USE_SEG_PROXY=True，实验）：把分片也包成 `/proxy?path=/seg/<b64>`，
+            #   由脚本 `_serve_seg` 命中缓存/并发预取。换壳或壳升级后可用它 A/B 验证。
+            if USE_SEG_PROXY:
+                base = self._seg_proxy_base()
+                if base:
+                    sep = '&' if '?' in base else '?'
+                    return '%s%spath=%s' % (
+                        base, sep,
+                        urllib.parse.quote('/seg/' + self.b64(real), safe=''))
             return real
         _seg_url.i = 0
         _seg_url.list = []
@@ -1003,9 +1421,16 @@ class Spider(BaseSpider):
             return 'URI="%s"' % self._key_proxy_url()
         text = re.sub(r'URI="[^"]+"', _key_uri, text)
 
+        # ★ 分片代理模式下，m3u8 到手就先把后续几片预取起来（播放器要几秒后才会来取）
+        if USE_SEG_PROXY and _seg_url.list:
+            try:
+                self._prefetch_after(_seg_url.list[0])
+            except Exception:
+                pass
+
         try:
             self.log('ppnix proxy: %s -> %d bytes, cdn=%s, %d segs'
-                     % (path, len(text), cdn, text.count(cdn)))
+                     % (path, len(text), cdns[0], len(_seg_url.list)))
         except Exception:
             pass
         try:
@@ -1016,7 +1441,9 @@ class Spider(BaseSpider):
         # ★ body 用 **str**（不是 bytes）：壳把返回值经 Chaquopy toJava 转换，
         #   bytes 会走 byte[] 通道，而壳的代理响应器期望 String（实测 bytes 时
         #   ExoPlayer 报 "None of the available extractors could read the stream"）。
-        return [200, 'application/vnd.apple.mpegurl', text, {}]
+        # ★ 响应头带 adblock=0：代理这条路本来不经过壳的 m3u8 过滤器，但部分壳版本
+        #   会把 proxy 响应也交给同一套过滤器，带上它可确保 m3u8 原样输出（KEY 为相对 URI）。
+        return [200, 'application/vnd.apple.mpegurl', text, {'adblock': '0'}]
 
     # ---------------------------------------------------------- 其他
     def liveContent(self, url=''):

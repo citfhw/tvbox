@@ -1491,9 +1491,14 @@ import re
 import json
 import base64
 
-# 2026-12-05 实测: /api/play|video|episode|url 四个取流模板全 404(站点 wasm 签名,
-# 只能交壳解析), 串行试探白耗 ~3.4s。置 True 跳过以加速; 站点恢复后置 False 重新启用。
+# 2026-12-05 实测: /api/play|video|episode|url 四个取流模板全 404, 串行试探白耗 ~3.4s。
 _BT_DEAD_APIS = True
+
+# 2026-12-14: wasm 播放签名已在 GitHub 两份独立实现中被破解(chess99/tvbox-agent、
+# AoAoAoLion/yingxia-selfhost Bttwoo.js), 纯 Python 可复现 → parse=0 直出 m3u8,
+# 不再交壳跑 WebView wasm(那正是"视频加载慢"的真正来源)。实测 0.23s 拿到 quality_urls。
+_BT_SIGN_KEY = b"nbmovie2024secretkey"
+_BT_SIGN_ON = True        # 站点改签名算法后置 False 回退 parse=1 交壳
 
 # 2026-12-05 优化: 详情与首集播放是同一个 /play/{code} 页面, 原本 detailContent GET 一次、
 # playerContent 又 GET 一次(实测 ~2.5s)。详情 GET 后按 URL 缓存, 首集取流命中即省一次请求。
@@ -1644,6 +1649,7 @@ class Spider(_BaseSpider):
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         }
         self.s = self.session = self.sess = _requests.Session() if _requests else None
+        self._bt_sign_ok = bool(_BT_SIGN_ON)
         self._extend = {}
 
     # ---------------- 框架契约 ----------------
@@ -1947,21 +1953,37 @@ class Spider(_BaseSpider):
             desc = self._un(dm.group(1)).strip()
         # 选集：Alpine.js 组件写法，a 标签内嵌复杂属性，直接从 data-episode 属性提取
         # （旧写法按 </a> 配对，在此站匹配数为 0）
+        # 2026-12-14: 提取全站 userlink 与每集 play_id(dataid), 编进选集 token,
+        # 供 playerContent 直接 HMAC 签名出直链(免 WebView wasm)。取不到则退回纯 URL。
+        userlink = ""
+        um = re.search(r"userlink:'([^']*)'", html)
+        if um:
+            userlink = um.group(1)
+        def _ep_token(code, play_id):
+            # code = ch4x2tn2v, play_id = 43503; 用 | 拼, playerContent 侧按段解析
+            base = self._u("/play/" + code)
+            if self._bt_sign_ok and code and play_id and userlink:
+                return base + "|" + str(play_id) + "|" + userlink
+            return base
         eps = []
         seen = set()
         cur_code = re.search(r"/play/([A-Za-z0-9]+)", url)
         cur_code = cur_code.group(1) if cur_code else ""
-        for m in re.finditer(r'<a[^>]*?href="(/play/[A-Za-z0-9]+)"[^>]*?data-episode="(\d+)"', html):
-            href, num = m.group(1), int(m.group(2))
+        cur_pid = ""
+        cm0 = re.search(r"dataid=\"(\d+)\"", html)
+        if cm0:
+            cur_pid = cm0.group(1)
+        for m in re.finditer(r'<a[^>]*?href="(/play/[A-Za-z0-9]+)"[^>]*?data-episode="(\d+)"[^>]*?dataid="(\d+)"', html):
+            href, num, pid = m.group(1), int(m.group(2)), m.group(3)
             code = href.split("/")[-1]
             if code in seen or code == cur_code:
                 continue
             seen.add(code)
-            eps.append((num, "第%d集$%s" % (num, self._u(href))))
+            eps.append((num, "第%d集$%s" % (num, _ep_token(code, pid))))
         # 当前页本身作为第1个（从标题取集数）
         cm = re.search(r"第(\d+)集", self._un(tm.group(1)) if tm else "")
         cur_num = int(cm.group(1)) if cm else 1
-        eps.append((cur_num, "第%d集$%s" % (cur_num, url)))
+        eps.append((cur_num, "第%d集$%s" % (cur_num, _ep_token(cur_code, cur_pid))))
         eps.sort(key=lambda x: x[0])
         play_url = "#".join(e for _, e in eps)
         _chain = [x.split('$', 1)[1] if '$' in x else x for x in [e for _, e in eps]]
@@ -2044,6 +2066,57 @@ class Spider(_BaseSpider):
                 pass
         return ""
 
+    # ---- 2026-12-14 HMAC 直链签名（免 WebView / parse=0） ----
+    def _bt_play_key(self, userlink):
+        """k = base64url( userlink XOR "nbmovie2024secretkey" )"""
+        if not userlink or userlink == "0":
+            return "0"
+        raw = userlink.encode("utf-8")
+        key = _BT_SIGN_KEY
+        xored = bytes(key[i % len(key)] ^ b for i, b in enumerate(raw))
+        return base64.urlsafe_b64encode(xored).decode("ascii")
+
+    def _bt_sign_url(self, video, play_id, userlink):
+        """s = HMAC-SHA256(key=video, msg=play_id:ms:video)[:32]"""
+        import time as _t
+        import hmac as _hmac
+        import hashlib as _hl
+        ms = str(int(_t.time() * 1000))
+        msg = ("%s:%s:%s" % (play_id, ms, video)).encode("utf-8")
+        sig = _hmac.new(video.encode("utf-8"), msg, _hl.sha256).hexdigest()[:32]
+        k = self._bt_play_key(userlink)
+        return ("%svideo/play?p=%s&v=%s&q=1080&s=%s&t=%s&k=%s" %
+                (self.site.rstrip("/") + "/", play_id, video, sig, ms, k))
+
+    def _bt_signed_url(self, video, play_id, userlink):
+        """调 /video/play, 从 quality_urls 选最高可用(非 vip/locked)直链。失败返回 ''。"""
+        import json as _json
+        if not (video and play_id and userlink):
+            return ""
+        api = self._bt_sign_url(video, play_id, userlink)
+        try:
+            txt = self._get(api, referer=self.site.rstrip("/") + "/play/" + video)
+            j = _json.loads(txt)
+        except Exception:
+            return ""
+        if not isinstance(j, dict) or j.get("code") not in (200, 0):
+            return ""
+        qs = ((j.get("data") or {}).get("quality_urls") or [])
+        usable = [q for q in qs if q.get("url") and not q.get("locked") and not q.get("isvip")]
+        if not usable:
+            return ""
+        # 按 bitrate/height 选最高
+        def _h(q):
+            try:
+                return int(q.get("bitrate") or q.get("height") or 0)
+            except Exception:
+                return 0
+        usable.sort(key=_h, reverse=True)
+        url = str(usable[0].get("url") or "").strip()
+        if url.startswith("//"):
+            url = "https:" + url
+        return url if url.startswith("http") else ""
+
     def _playerContent_raw(self, flag, vid, vipFlags=None):
         # 契约：flag=线路名, vid=单集播放值（不是列表）。旧签名误写为 ids，易与
         # detailContent(ids) 的「ID 列表」混淆；这里保留对列表的兼容以防调用方传错。
@@ -2059,6 +2132,20 @@ class Spider(_BaseSpider):
         url = str(url or "").strip()
         if not url:
             return {"parse": 0, "url": "", "header": dict(self.header)}
+        # 2026-12-14: 选集 token = "base|play_id|userlink", 直接 HMAC 签名出直链,
+        # 免 WebView wasm(加载慢的根源)。失败裁回 base 继续走旧嗅探路径兜底。
+        if self._bt_sign_ok and url.count("|") == 2:
+            _parts = url.split("|")
+            _base, _pid, _ul = _parts[0].strip(), _parts[1].strip(), _parts[2].strip()
+            _video = _base.rstrip("/").split("/play/")[-1] if "/play/" in _base else ""
+            _direct = ""
+            try:
+                _direct = self._bt_signed_url(_video, _pid, _ul)
+            except Exception:
+                _direct = ""
+            if _direct:
+                return {"parse": 0, "url": _direct, "header": dict(self.header)}
+            url = _base   # 签名失败, 回退
         if not url.startswith("http"):
             url = self._u(url)
         u = url.lower()

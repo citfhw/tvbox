@@ -1690,7 +1690,8 @@ YEAR_VALS = [('全部', '')] + [(str(y), str(y)) for y in range(2026, 1989, -1)]
 PAGE_SIZE = 42          # 分类页每页去重后条数（stui-vodlist 网格布局）
 SEARCH_SIZE = 12        # ★ 搜索页是另一种布局（stui-vodlist__media 列表），每页只有 12 条。
                         #   用 PAGE_SIZE 去判断"是否到底"会让搜索永远停在 1 页。
-TOKEN_TTL = 300        # parse_token 缓存时长（含时间戳，别缓存太久）
+TOKEN_TTL = 20         # parse_token 缓存时长（秒）。解析壳每次进页现签、绑定当次 url，
+                       # 旧值 300 会跨集串用 + 用过期 token → 403；20s 只覆盖同集预取。
 
 def _txt(s):
     if not s:
@@ -1717,10 +1718,14 @@ class Spider(Spider):
         })
         self._cache = {}
         self._tok_cache = ('', 0)
+        self._tok_map = {}            # play_url -> (token, ts)，按密文分集缓存
+        self._verify_noref = True     # 直链验真结果：是否不能带 Referer（热播② CDN 拒绝 Referer）
         self._cls = None
         self._lock = threading.Lock()
         # 播放缓存(短TTL) + 集序链预取(秒切下一集)
-        self._pc = PlayCache(ttl=120, maxsize=80) if PlayCache else None
+        # ★ 2026-12-14: 热播② 直链带 auth_key 短时效签名, 旧 120s 缓存会命中过期链→403。
+        #   25s 仍覆盖「秒切下一集」预取窗口, 但不会把过期签名留太久。
+        self._pc = PlayCache(ttl=25, maxsize=80) if PlayCache else None
         self._seq = SeqPrefetch(self._pc, per_vod=150, maxsize=800, ttl=3600, max_inflight=2) if (SeqPrefetch and self._pc) else None
 
     # ---------- 基础 ----------
@@ -2093,22 +2098,58 @@ class Spider(Spider):
 
     # ---------- 播放 ----------
 
-    def _token(self, play_url, ref_path):
-        """② 拿 WGART_PARSE_TOKEN。带时间戳，缓存 5 分钟即可。"""
-        if self._tok_cache[0] and time.time() - self._tok_cache[1] < TOKEN_TTL:
-            return self._tok_cache[0]
+    def _token(self, play_url, ref_path, force=False):
+        """② 拿 WGART_PARSE_TOKEN。
+        ★ 2026-12-14 修复：token 是解析壳「每次进页现签」的，绑定当次 url + 时间戳，
+          旧版单值缓存 5 分钟会把第 1 集的 token 串到第 2 集、且过期后被复用 → 403。
+          改为按 play_url 分别缓存的短 TTL（TOKEN_TTL 秒），跨集/过期一律重取。
+          GitHub 同类实现（liuk25290/TVBox_py_spider @a7c0c5、zc1230/tvbox-py @45ba46）
+          均为「每集现取、不复用」，这里保留极短 TTL 只为压住同集预取的重复请求。"""
+        now = time.time()
+        ck = str(play_url)
+        if not force:
+            hit = self._tok_map.get(ck)
+            if hit and now - hit[1] < TOKEN_TTL:
+                return hit[0]
         q = ('url=%s&name=&id=&ep=1&source_index=1&episode_title=&year=&type='
              % quote(play_url, safe=''))
         html = self._get(PLAYER + '/?' + q, timeout=12, referer=self.host + ref_path)
         m = re.search(r'WGART_PARSE_TOKEN="([^"]+)"', html or '')
         if m:
-            self._tok_cache = (m.group(1), time.time())
-            return m.group(1)
+            tok = m.group(1)
+            self._tok_map[ck] = (tok, now)
+            self._tok_cache = (tok, now)      # 兼容旧引用
+            return tok
+        self._tok_map.pop(ck, None)
         return ''
 
-    def _resolve(self, play_url, ref_path):
+    def _verify_url(self, url):
+        """轻量验真：Range 读首 256B，403/404/空壳 → False。
+        ★ 2026-12-14: 热播② 偶发拿到坏节点直链（诊断实测 403），
+          加这道闸让坏链在交给播放器前就被换掉，而不是黑屏。"""
+        if not url or not url.startswith('http'):
+            return False
+        # ★ 2026-12-14 实测：热播② 的 blbtgg/kqgfbs CDN 拒绝任何 Referer
+        #   （带 Referer→403 text/html；仅 UA+Range→206 合法 m3u8），而别的线路
+        #   可能反而要 Referer。两种都试，命中哪种就用哪种 header 交给播放器。
+        plans = (({'User-Agent': UA, 'Range': 'bytes=0-255'}, True),
+                 ({'User-Agent': UA, 'Referer': PLAYER + '/', 'Range': 'bytes=0-255'}, False))
+        for hdr, no_ref in plans:
+            try:
+                r = self.s.get(url, timeout=8, verify=False, stream=True, headers=hdr)
+                try:
+                    if r.status_code in (200, 206):
+                        self._verify_noref = no_ref   # 记住哪种 header 能播
+                        return True
+                finally:
+                    r.close()
+            except Exception:
+                continue
+        return False
+
+    def _resolve(self, play_url, ref_path, force=False):
         """③ api.php?action=try_json_api → 真实直链。失败返回 ''。"""
-        tok = self._token(play_url, ref_path)
+        tok = self._token(play_url, ref_path, force=force)
         if not tok:
             return ''
         u = ('%s/wgart/api.php?action=try_json_api&video_url=%s&parse_token=%s'
@@ -2123,8 +2164,8 @@ class Spider(Spider):
                     return j['data']['url']
             except Exception:
                 pass
-            self._tok_cache = ('', 0)      # token 可能过期，强制重取再试一次
-            tok = self._token(play_url, ref_path)
+            self._tok_map.pop(play_url, None)   # token 可能过期，强制重取再试一次
+            tok = self._token(play_url, ref_path, force=True)
             if not tok:
                 break
             u = ('%s/wgart/api.php?action=try_json_api&video_url=%s&parse_token=%s'
@@ -2161,13 +2202,23 @@ class Spider(Spider):
             return {}
 
         real = self._resolve(play_url, play_path)
+        # ★ 2026-12-14: 热播② 偶发拿到坏节点/过期签名直链（实测 403 的黑屏），
+        #   验真失败就强制重取 token 再解一次；两次都坏才降级 WebView。
+        if real and not self._verify_url(real):
+            self._tok_map.pop(play_url, None)
+            real = self._resolve(play_url, play_path, force=True) or ''
+            if real and not self._verify_url(real):
+                real = ''
         if real:
             # 直链带 x-expires，有时效；mp4/m3u8 都直接给壳播
             return {
                 'parse': 0,
                 'playUrl': '',
                 'url': real,
-                'header': {'User-Agent': UA, 'Referer': PLAYER + '/'},
+                # 热播② 的字节 CDN 拒绝任何 Referer（带 Referer→403）→ 验真探到的
+                # _verify_noref=True 时只给 UA；其他线路需要 Referer 则照旧带上。
+                'header': ({'User-Agent': UA} if getattr(self, '_verify_noref', False)
+                           else {'User-Agent': UA, 'Referer': PLAYER + '/'}),
             }
         # 降级: 这条线路解不出来（实测 juzong3 之类会失败）→ 丢播放页给 WebView
         return {
