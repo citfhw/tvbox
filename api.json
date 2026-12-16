@@ -51,13 +51,13 @@
       "timeout": 15
     },
     {
-      "key": "[4K]片帝_py",
-      "name": "[4K]片帝",
+      "key": "[4K]懂片帝_py",
+      "name": "[4K]懂片帝",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[4K]片帝.py",
+      "api": "./py/[4K]懂片帝.py",
       "ext": {},
       "timeout": 15
     },

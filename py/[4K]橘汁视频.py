@@ -1152,6 +1152,74 @@ class Spider(BaseSpider):
                 out.append(item)
         return out
 
+    # ---------------- 无播放源条目过滤（2026-12-16，#202）----------------
+    # 症状：搜索/分类里部分「小说推文封面」海报点不进、弹回搜索页。根因不是触摸/布局，
+    # 而是这些条目的 getDetail 只回一条占位段（f2=暂无播放源 / f9=未知源 / f4 空），
+    # detailContent 按「无 path」过滤后返回空列表 → 壳拿不到详情就退回。
+    # 抽样 37 条：封面含 /novel-pic/ 的 5 条里 4 条无源，其余 32 条全正常；
+    # 但「婚礼审判进行时」也是 novel-pic 却可播 → 不能按封面域名一刀切，必须探一次详情。
+    _NOVEL_MARK = "/novel-pic/"
+    _PROBE_CACHE = {}       # vid -> (ts, ok)，会话内缓存，避免翻页/重复搜索反复打详情接口
+    _PROBE_TTL = 600
+    _PROBE_TIMEOUT = 3.0
+
+    def _novel_has_source(self, vid):
+        """轻量探 getDetail：field29 里 f4 非空才算有播放源。探测失败一律保留，不误杀。"""
+        vid = _t(vid)
+        if not vid:
+            return True
+        hit = self._PROBE_CACHE.get(vid)
+        if hit and time.time() - hit[0] < self._PROBE_TTL:
+            return hit[1]
+        ok = True
+        try:
+            deadline = time.monotonic() + self._PROBE_TIMEOUT
+            result = self._api("/api/proto/v5/drama/getDetail", {"id": vid}, "detail",
+                               deadline=deadline)
+            segs = (result.get("fields") or {}).get(29) or []
+            # 只有「明确拿到占位段且 f4 全空」才判无源；接口报错/空返回一律保留，
+            # 否则一次 429/超时就会把正常海报全删掉。
+            ok = any(bool(_str(pb_fields(seg), 4)) for seg in segs) if segs else True
+        except Exception:
+            ok = True
+        try:
+            self._PROBE_CACHE[vid] = (time.time(), ok)
+            if len(self._PROBE_CACHE) > 256:
+                now = time.time()
+                for key in [k for k, v in self._PROBE_CACHE.items()
+                            if now - v[0] > self._PROBE_TTL]:
+                    self._PROBE_CACHE.pop(key, None)
+                if len(self._PROBE_CACHE) > 256:
+                    self._PROBE_CACHE.clear()
+        except Exception:
+            pass
+        return ok
+
+    def _drop_no_source(self, items):
+        """列表层过滤：只剔除 novel-pic 封面且详情无播放源的条目；其余原样返回。"""
+        if not items:
+            return items
+        suspects = [(i, it) for i, it in enumerate(items)
+                    if self._NOVEL_MARK in _t(it.get("vod_pic"))]
+        if not suspects:
+            return items
+        flags = [True] * len(suspects)
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(self._novel_has_source, it.get("vod_id"))
+                        for _, it in suspects]
+                for i, fut in enumerate(futs):
+                    try:
+                        flags[i] = bool(fut.result(timeout=5))
+                    except Exception:
+                        flags[i] = True
+        except Exception:
+            for i, (_, it) in enumerate(suspects):
+                flags[i] = self._novel_has_source(it.get("vod_id"))
+        drop = set(suspects[i][0] for i, ok in enumerate(flags) if not ok)
+        return [it for i, it in enumerate(items) if i not in drop] if drop else items
+
     # ================= 九项 tab 筛选（2026-12-03 从 gdsaj 旧版迁回） =================
     # 筛选项：GET /api/ex/v3/drama/typeExtend?cate=<typeId1>，明文 JSON，只要 UA。
     # 请求参数名是 APK 管理端 Java 字段名 vodXxx，不是 JSON 字段名（movieClass 等）。
@@ -1241,7 +1309,8 @@ class Spider(BaseSpider):
     def homeVideoContent(self):
         result = self._api("/api/proto/v5/drama/search",
                            {"page": "1", "pagesize": "20"}, "list")
-        return {"list": self._video_list(result.get("items") or [])}
+        raw = self._video_list(result.get("items") or [])
+        return {"list": self._drop_no_source(raw)}
 
     def categoryContent(self, tid, pg, filter=False, extend=None):
         page = int(pg) if str(pg).isdigit() else 1
@@ -1267,25 +1336,28 @@ class Spider(BaseSpider):
         except Exception:
             pass
         result = self._api("/api/proto/v5/drama/category", params, "list")
-        items = self._video_list(result.get("items") or [])
-        more = len(items) >= 20
+        raw_items = self._video_list(result.get("items") or [])
+        items = self._drop_no_source(raw_items)
+        more = len(raw_items) >= 20      # 翻页按站点原始条数，别被过滤后的数量提前截断
         return {
             "list": items,
             "page": page,
             "pagecount": page + 1 if more else page,
             "limit": len(items),
-            "total": page * 20 if more else (page - 1) * 20 + len(items),
+            "total": page * 20 if more else (page - 1) * 20 + len(raw_items),
         }
 
     def searchContent(self, key, quick=False, pg="1"):
         page = int(pg) if str(pg).isdigit() else 1
         result = self._api("/api/proto/v5/drama/search",
                            {"page": str(page), "pagesize": "20", "searchKeys": _t(key)}, "list")
-        items = self._video_list(result.get("items") or [])
-        more = len(items) >= 20
+        raw_items = self._video_list(result.get("items") or [])
+        items = self._drop_no_source(raw_items)
+        more = len(raw_items) >= 20      # 翻页按站点原始条数，别被过滤后的数量提前截断
         return {"list": items, "page": page,
                 "pagecount": page + 1 if more else page,
-                "limit": len(items), "total": page * 20 if more else (page - 1) * 20 + len(items)}
+                "limit": len(items),
+                "total": page * 20 if more else (page - 1) * 20 + len(raw_items)}
 
     def searchContentPage(self, key, quick, pg="1"):
         return self.searchContent(key, quick, pg)
