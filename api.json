@@ -1,5 +1,5 @@
 {
-  "sites_count": 32,
+  "sites_count": 35,
   "wallpaper": "./wallpaper.jpg",
   "logo": "./img/logo.gif",
   "homeLogo": "./img/logo.gif",
@@ -10,10 +10,33 @@
       "key": "豆瓣推荐.py",
       "name": "豆瓣推荐",
       "type": 3,
-      "searchable": 1,
+      "searchable": 0,
       "quickSearch": 1,
       "filterable": 1,
       "api": "./py/豆瓣推荐.py",
+      "ext": {},
+      "timeout": 15,
+      "comment": "豆瓣推荐 无播放线路所以这样设置"
+    },
+    {
+      "key": "[4K]4K-AV_py",
+      "name": "[4K]4K-AV",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[4K]4K-AV.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[4K]iLuju_py",
+      "name": "[4K]iLuju",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[4K]iLuju.py",
       "ext": {},
       "timeout": 15
     },
@@ -84,6 +107,17 @@
       "timeout": 15
     },
     {
+      "key": "[磁力]BT影视_py",
+      "name": "[磁力]BT影视",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[磁力]BT影视.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
       "key": "[磁力]电影港_py",
       "name": "[磁力]电影港",
       "type": 3,
@@ -102,6 +136,17 @@
       "quickSearch": 1,
       "filterable": 1,
       "api": "./py/[磁力]荐片.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]4kvm在线影视_py",
+      "name": "[高清]4kvm在线影视",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]4kvm在线影视.py",
       "ext": {},
       "timeout": 15
     },
@@ -217,17 +262,6 @@
       "timeout": 15
     },
     {
-      "key": "[高清]剧踪影院_py",
-      "name": "[高清]剧踪影院",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]剧踪影院.py",
-      "ext": {},
-      "timeout": 25
-    },
-    {
       "key": "[高清]看看鸭.py",
       "name": "[高清]看看鸭",
       "type": 3,
@@ -296,17 +330,6 @@
       "timeout": 15
     },
     {
-      "key": "[高清]文采_py",
-      "name": "[高清]文采",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]文采.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
       "key": "[高清]影巢_py",
       "name": "[高清]影巢",
       "type": 3,
@@ -361,6 +384,18 @@
       "api": "./py/[短剧]红果.py",
       "ext": {},
       "timeout": 25
+    },
+    {
+      "key": "[高清]文采_py",
+      "name": "[高清]文采",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]文采.py",
+      "ext": {},
+      "timeout": 15,
+      "comment": "冷启慢"
     }
   ],
   "parses": [
