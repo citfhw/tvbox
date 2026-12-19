@@ -1736,3 +1736,56 @@ def _playlines_hook():
 
 
 _playlines_hook()
+
+# ==== TEMP DEBUG (verify fallback in emulator) ====
+def _dbg_write(msg):
+    try:
+        with open("/data/data/com.pilipala.marcomovie/files/dbg_fb.log", "a", encoding="utf-8") as f:
+            f.write(str(msg) + chr(10))
+    except Exception:
+        pass
+
+_orig_homeContent = Spider.homeContent
+
+def _dbg_homeContent(self, filter):
+    _dbg_write("==== " + type(self).__name__ + " dbg begin ====")
+    try:
+        import sys as _s
+        _dbg_write("py=" + _s.version.split()[0])
+    except Exception as e:
+        _dbg_write("py ERR " + repr(e))
+    try:
+        import pyaes as _pa
+        _dbg_write("pyaes OK " + str(getattr(_pa, "VERSION", "?")))
+    except Exception as e:
+        _dbg_write("pyaes ERR " + repr(e))
+    try:
+        import requests as _rq
+        _dbg_write("requests=" + repr(_rq))
+    except Exception as e:
+        _dbg_write("requests ERR " + repr(e))
+    _dbg_write("AES=%r RSA=%r PK=%r" % (AES, RSA, PKCS1_v1_5))
+    _dbg_write("session=%r" % (type(self.session),))
+    try:
+        self._ensure()
+        _dbg_write("ensure ok host=%s ready=%s" % (getattr(self, "host", None), getattr(self, "_ready", None)))
+    except Exception:
+        import traceback
+        _dbg_write("ensure EXC " + traceback.format_exc())
+    try:
+        obj = self._get_json("/api/v3/drama/getCategory?orderBy=type_id")
+        _dbg_write("get_json ok type=%s keys=%s" % (type(obj).__name__, list(obj.keys()) if isinstance(obj, dict) else "-"))
+    except Exception:
+        import traceback
+        _dbg_write("get_json EXC " + traceback.format_exc())
+    try:
+        hv = self.homeVideoContent()
+        _dbg_write("homeVideoContent list=%d" % len((hv or {}).get("list") or []))
+    except Exception:
+        import traceback
+        _dbg_write("homeVideoContent EXC " + traceback.format_exc())
+    r = _orig_homeContent(self, filter)
+    _dbg_write("homeContent result class=%d list=%d" % (len(r.get("class") or []), len(r.get("list") or [])))
+    return r
+
+Spider.homeContent = _dbg_homeContent
