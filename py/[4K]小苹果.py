@@ -74,112 +74,6 @@ try:
 except Exception:
     AES = PKCS1_v1_5 = RSA = None
 
-# ★2026-12-19 模拟器精简CPython 无 pycryptodome: 纯 Python 兜底(AES 用宿主自带 pyaes, RSA 用内置实现)
-#   语义与 pycryptodome 一致(AES ECB/CBC + PKCS#7 pad/unpad + RSA PKCS#1 v1.5 加密)。
-if AES is None:
-    def pad(data, block_size=16):
-        n = block_size - (len(data) % block_size)
-        return data + bytes([n]) * n
-
-    def unpad(data, block_size=16):
-        if not data:
-            raise ValueError("empty data")
-        n = data[-1]
-        if n < 1 or n > block_size or n > len(data):
-            raise ValueError("bad padding")
-        if any(b != n for b in data[-n:]):
-            raise ValueError("bad padding")
-        return data[:-n]
-
-    class _NSRsaKey(object):
-        def __init__(self, n, e):
-            self.n = n
-            self.e = e
-            self.size = (n.bit_length() + 7) // 8
-
-    class RSA(object):
-        @staticmethod
-        def import_key(der):
-            buf = der if isinstance(der, (bytes, bytearray)) else bytes(str(der), "utf-8")
-
-            def _tlv(b, pos):
-                tag = b[pos]
-                pos += 1
-                ln = b[pos]
-                pos += 1
-                if ln & 0x80:
-                    cnt = ln & 0x7f
-                    ln = int.from_bytes(b[pos:pos + cnt], "big")
-                    pos += cnt
-                return tag, b[pos:pos + ln], pos + ln
-
-            _, seq, _ = _tlv(buf, 0)
-            tag1, v1, p1 = _tlv(seq, 0)
-            tag2, v2, _ = _tlv(seq, p1)
-            if tag1 == 0x30 and tag2 == 0x03:   # X.509 SubjectPublicKeyInfo
-                _, rsa_seq, _ = _tlv(v2[1:], 0)
-            else:                                # PKCS#1 RSAPublicKey
-                rsa_seq = v1
-            _, vb_n, q = _tlv(rsa_seq, 0)
-            _, vb_e, _ = _tlv(rsa_seq, q)
-            return _NSRsaKey(int.from_bytes(vb_n, "big"), int.from_bytes(vb_e, "big"))
-
-    class PKCS1_v1_5(object):
-        def __init__(self, key):
-            self._key = key
-
-        @classmethod
-        def new(cls, key):
-            return cls(key)
-
-        def encrypt(self, message):
-            import os as _os
-            if isinstance(message, str):
-                message = message.encode("utf-8")
-            k = self._key.size
-            if len(message) > k - 11:
-                raise ValueError("message too long")
-            need = k - len(message) - 3
-            ps = bytearray()
-            while len(ps) < need:
-                ps.extend(_os.urandom(need - len(ps)).replace(b"\x00", b""))
-            em = b"\x00\x02" + bytes(ps[:need]) + b"\x00" + message
-            return pow(int.from_bytes(em, "big"), self._key.e, self._key.n).to_bytes(k, "big")
-
-    class _NSAESCipher(object):
-        def __init__(self, key, mode, iv):
-            import pyaes
-            self._ecb = (mode == AES.MODE_ECB)
-            if self._ecb:
-                self._enc_c = pyaes.AESModeOfOperationECB(key)
-                self._dec_c = pyaes.AESModeOfOperationECB(key)
-            else:
-                iv = iv if iv is not None else b"\x00" * 16
-                self._enc_c = pyaes.AESModeOfOperationCBC(key, iv=iv)
-                self._dec_c = pyaes.AESModeOfOperationCBC(key, iv=iv)
-
-        def encrypt(self, data):
-            out = []
-            for i in range(0, len(data), 16):
-                out.append(self._enc_c.encrypt(data[i:i + 16]))
-            return b"".join(out)
-
-        def decrypt(self, data):
-            out = []
-            for i in range(0, len(data), 16):
-                out.append(self._dec_c.decrypt(data[i:i + 16]))
-            return b"".join(out)
-
-    class AES(object):
-        MODE_ECB = 1
-        MODE_CBC = 2
-        block_size = 16
-
-        @staticmethod
-        def new(key, mode, iv=None):
-            return _NSAESCipher(key, mode, iv)
-
-
 try:
     from base.spider import Spider as BaseSpider
 except Exception:
@@ -307,65 +201,16 @@ except Exception:
         head = staticmethod(lambda *a, **k: __import__('requests').head(*a, **k))
         request = staticmethod(lambda *a, **k: __import__('requests').request(*a, **k))
 
-
-class _UrlSession(object):
-    """★2026-12-19 极简 requests.Session 替代(标准库 urllib 实现)。
-    模拟器精简 CPython 缺 urllib3._version 导致 import requests 失败, 脚本曾静默 session=None
-    -> 首页返回空被判「空数据」。仅在 requests 不可用时启用, 正常环境仍走 requests.Session。"""
-    def __init__(self):
-        self.headers = {}
-
-    def _request(self, method, url, headers=None, data=None, timeout=15, **_kw):
-        import urllib.request as _ur
-        import urllib.error as _ue
-        import ssl as _ssl
-        hd = {"User-Agent": "okhttp/3.12.1"}
-        if self.headers:
-            hd.update(self.headers)
-        if headers:
-            hd.update({k: v for k, v in headers.items() if v is not None})
-        body = data
-        if isinstance(body, str):
-            body = body.encode("utf-8")
-        if isinstance(timeout, (tuple, list)):
-            timeout = max(timeout) if timeout else 15
-        req = _ur.Request(url, data=body, headers=hd, method=method)
-        try:
-            ctx = _ssl._create_unverified_context()
-        except Exception:
-            ctx = None
-        try:
-            resp = _ur.urlopen(req, timeout=timeout, context=ctx)
-            status = getattr(resp, "status", None) or getattr(resp, "code", 200)
-            content = resp.read()
-        except _ue.HTTPError as e:
-            status = getattr(e, "code", 0)
-            content = e.read() if hasattr(e, "read") else b""
-        class _Resp(object):
-            pass
-        r = _Resp()
-        r.status_code = status
-        r.content = content or b""
-        r.url = url
-        try:
-            r.text = r.content.decode("utf-8", "replace")
-        except Exception:
-            r.text = ""
-        r.json = lambda: json.loads(r.text)
-        def _raise():
-            if status >= 400:
-                raise RuntimeError("HTTP %s" % status)
-        r.raise_for_status = _raise
-        return r
-
-    def get(self, url, headers=None, timeout=15, **kw):
-        return self._request("GET", url, headers=headers, timeout=timeout, **kw)
-
-    def post(self, url, data=None, headers=None, timeout=15, **kw):
-        return self._request("POST", url, headers=headers, data=data, timeout=timeout, **kw)
-
-    def close(self):
-        pass
+def _check_http(r):
+    """★2026-12-19 兼容精简 requests 兜底 (模拟器 android_runner 的 _Response 无 raise_for_status):
+    状态码 >= 400 时抛错, 语义等价于 r.raise_for_status()。"""
+    fn = getattr(r, "raise_for_status", None)
+    if callable(fn):
+        fn()
+        return
+    code = getattr(r, "status_code", 0) or 0
+    if code >= 400:
+        raise RuntimeError("HTTP %s" % code)
 
 
 class Spider(BaseSpider):
@@ -406,12 +251,7 @@ class Spider(BaseSpider):
         self.data_iv = str(self.cfg.get("dataIv", ""))
         self.common_key = "ed5fdsgucxumegqa"
         self.version = str(self.cfg.get("vName", "3.0.2.1"))
-        try:
-            self.session = requests.Session() if requests else None
-        except Exception:
-            self.session = None
-        if self.session is None:   # ★2026-12-19 模拟器 requests 不可用(缺 urllib3._version) -> 标准库 urllib 兜底
-            self.session = _UrlSession()
+        self.session = requests.Session() if requests else None
         self.dynamic_key = ""
 
         from_config = self.cfg.get("from", "")
@@ -631,7 +471,7 @@ class Spider(BaseSpider):
         if not self.session or not self.host:
             raise RuntimeError("接口域名获取失败")
         r = self.session.post(self.host + path, data=body, headers=self._public_headers(True), timeout=18)
-        r.raise_for_status()
+        _check_http(r)
         return r.content
 
     def _get_json(self, path):
@@ -639,7 +479,7 @@ class Spider(BaseSpider):
         if not self.session or not self.host:
             raise RuntimeError("接口域名获取失败")
         r = self.session.get(self.host + path, headers=self._public_headers(False), timeout=18)
-        r.raise_for_status()
+        _check_http(r)
         return r.json()
 
     def _api_data(self, raw):
@@ -1736,56 +1576,3 @@ def _playlines_hook():
 
 
 _playlines_hook()
-
-# ==== TEMP DEBUG (verify fallback in emulator) ====
-def _dbg_write(msg):
-    try:
-        with open("/data/data/com.pilipala.marcomovie/files/dbg_fb.log", "a", encoding="utf-8") as f:
-            f.write(str(msg) + chr(10))
-    except Exception:
-        pass
-
-_orig_homeContent = Spider.homeContent
-
-def _dbg_homeContent(self, filter):
-    _dbg_write("==== " + type(self).__name__ + " dbg begin ====")
-    try:
-        import sys as _s
-        _dbg_write("py=" + _s.version.split()[0])
-    except Exception as e:
-        _dbg_write("py ERR " + repr(e))
-    try:
-        import pyaes as _pa
-        _dbg_write("pyaes OK " + str(getattr(_pa, "VERSION", "?")))
-    except Exception as e:
-        _dbg_write("pyaes ERR " + repr(e))
-    try:
-        import requests as _rq
-        _dbg_write("requests=" + repr(_rq))
-    except Exception as e:
-        _dbg_write("requests ERR " + repr(e))
-    _dbg_write("AES=%r RSA=%r PK=%r" % (AES, RSA, PKCS1_v1_5))
-    _dbg_write("session=%r" % (type(self.session),))
-    try:
-        self._ensure()
-        _dbg_write("ensure ok host=%s ready=%s" % (getattr(self, "host", None), getattr(self, "_ready", None)))
-    except Exception:
-        import traceback
-        _dbg_write("ensure EXC " + traceback.format_exc())
-    try:
-        obj = self._get_json("/api/v3/drama/getCategory?orderBy=type_id")
-        _dbg_write("get_json ok type=%s keys=%s" % (type(obj).__name__, list(obj.keys()) if isinstance(obj, dict) else "-"))
-    except Exception:
-        import traceback
-        _dbg_write("get_json EXC " + traceback.format_exc())
-    try:
-        hv = self.homeVideoContent()
-        _dbg_write("homeVideoContent list=%d" % len((hv or {}).get("list") or []))
-    except Exception:
-        import traceback
-        _dbg_write("homeVideoContent EXC " + traceback.format_exc())
-    r = _orig_homeContent(self, filter)
-    _dbg_write("homeContent result class=%d list=%d" % (len(r.get("class") or []), len(r.get("list") or [])))
-    return r
-
-Spider.homeContent = _dbg_homeContent
