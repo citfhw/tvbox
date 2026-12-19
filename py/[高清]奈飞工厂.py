@@ -57,7 +57,14 @@ import requests
 
 _POOL_CONN = 8     # 池内保留的 host 数
 _POOL_MAX = 16     # 单 host 最大连接数
-_TIMEOUTS = (requests.exceptions.Timeout,)   # ConnectTimeout / ReadTimeout 都算
+# ★2026-12-19 兼容精简 requests(模拟器 Native CPython 无 requests.exceptions 属性):
+#   原 requests.exceptions.Timeout 会在导入期抛 AttributeError, 导致脚本回退 JsEngine 被判失效。
+#   显式 import 子模块 + getattr 兜底, 正常环境行为不变, 精简环境降级为空元组(仅失去 stale 复用优化)。
+try:
+    import requests.exceptions as _rq_exc
+    _TIMEOUTS = (getattr(_rq_exc, 'Timeout', ()),) if getattr(_rq_exc, 'Timeout', None) else ()
+except Exception:
+    _TIMEOUTS = ()
 
 try:
     from http.client import RemoteDisconnected
