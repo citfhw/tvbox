@@ -2,6 +2,7 @@
 # 懂片帝 - TVBox / 追剧影视 通用 Python 爬虫
 # 站点：https://dongpian23.com（canonical: dongpiandi.ai，#200 从 dongpian17 迁移）
 # 接口：/v1/* REST API（HMAC-SHA256 请求签名，换行分隔）
+# 2026-12-19 清理内联依赖 _playcache（去播放结果缓存/集序预取，单文件自包含）
 # tab：最近更新/电视剧/电影/动漫/综艺/短剧（2026-12-19 去除「全部」tab）；筛选按 bootstrap.catalog_ui 落地
 import sys
 import json
@@ -62,12 +63,6 @@ if BaseSpider is None:
                                 verify=verify, **kwargs)
             resp.encoding = encoding
             return resp
-
-
-try:
-    from _playcache import PlayCache, SeqPrefetch
-except Exception:
-    PlayCache = SeqPrefetch = None
 
 
 # 共享 keep-alive 连接池(减少同域重复握手); 缺 _net.py 时退化为原 requests 行为
@@ -174,7 +169,6 @@ class Spider(BaseSpider):
         self._last_resolve_err = ""
         self._lines_cache = {}
         self._lines_cache_ts = {}   # token -> 最近一次 GET resolve 的时间（45s 内复用线路/票据，省 3s 起播）
-        self._play_good = {}     # token -> 本次解析是否命中「指定的线路」且拿到 url（降级结果不进 _pc 缓存）
 
     def init(self, extend=""):
         try:
@@ -208,9 +202,6 @@ class Spider(BaseSpider):
             print("懂片帝 init: host={}, name={}".format(self.host, self.name))
         except Exception as e:
             print("懂片帝 init error: {}".format(e))
-        # 播放结果缓存 + 集序链预取(秒切); _playcache 缺失时自动降级为原行为
-        self._pc = PlayCache(ttl=300, maxsize=120) if PlayCache else None
-        self._seq = SeqPrefetch(self._pc, max_inflight=2) if (SeqPrefetch and self._pc) else None
 
     # ================= 登录会话 =================
 
@@ -283,7 +274,7 @@ class Spider(BaseSpider):
             return True
         if time.time() < getattr(self, "_login_block_until", 0):
             return False
-        # 并发去重：详情页 _seq 预取多集会在多个线程同时走到这里，
+        # 并发去重：多个线程可能同时走到这里（并发解析路径），
         # 原实现无锁 → 同屏并发建 4 个匿名会话并触发站点 429。加锁+双检只建一个。
         with self._login_lock:
             if self._logged_in:
@@ -551,15 +542,6 @@ class Spider(BaseSpider):
         else:
             vod["vod_play_from"] = self.name
             vod["vod_play_url"] = "#".join(play_urls)
-        if self._seq is not None:
-            # 只登记集序链（供播放后预取下一集），详情页不再按线路并发预取：
-            # 同一集 token 并发 resolve 会让服务端公开播放标识互相顶掉
-            # （手机实测 invalid_public_playback_id），并叠出大量 resolve-line 触发 429。
-            for _ln, _uu in zip(str(vod.get("vod_play_from") or "").split("$$$"),
-                                str(vod.get("vod_play_url") or "").split("$$$")):
-                _chain = [x.split('$', 1)[1] if '$' in x else x for x in _uu.split('#') if x]
-                if _chain:
-                    self._seq.add_chain(_ln, _chain)
         return {"list": [vod]}
 
     def searchContent(self, key, quick=False, pg=1):
@@ -577,32 +559,7 @@ class Spider(BaseSpider):
         return {"list": videos}
 
     def playerContent(self, flag, id, vipFlags=None):
-        _flag = str(flag or '')
-        _rid = str(id or '')
-        # 归一化: 部分壳(OK影视/FongMi)会把 "集名$id" 整条传进来, 剥前缀后统一作缓存键
-        if '$' in _rid:
-            _h, _t = _rid.rsplit('$', 1)
-            if _h and len(_h) <= 40 and not any(_c in _h for _c in '/:?&='):
-                _rid = _t
-        _pk = (_flag, _rid)
-        if self._pc is not None:
-            _hit = self._pc.get(_pk)
-            if _hit is not None:
-                return _hit
-        _res = self._resolve_play(flag, id, vipFlags)
-        _good = True
-        try:
-            _tok = _rid.split("@@", 1)[0]
-            with self._tok_locks_guard:
-                _good = bool(self._play_good.pop(_tok, True))
-        except Exception:
-            pass
-        # 只有请求的线路真解析成功才缓存：429/失效时降级回退到别的线路的地址不缓存，
-        # 免得之后整段时间一直回放兜底地址、不再重试目标线路
-        if self._pc is not None and _good and isinstance(_res, dict) and _res.get('url') \
-                and int(_res.get('parse', 0) or 0) == 0:
-            self._pc.put(_pk, _res)
-        return _res
+        return self._resolve_play(flag, id, vipFlags)
 
     def _resolve_play(self, flag, id, vipFlags=None):
         token = str(id or "").split("@@", 1)[0]
@@ -759,14 +716,6 @@ class Spider(BaseSpider):
                 play_url = _px_wrap_url(play_url, url_kind)
             except Exception:
                 pass
-
-        try:
-            with self._tok_locks_guard:
-                if len(self._play_good) > 64:
-                    self._play_good.clear()
-                self._play_good[token] = bool(play_url) and (from_target or not want_line)
-        except Exception:
-            pass
 
         return {
             "parse": 0,
