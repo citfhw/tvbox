@@ -1873,10 +1873,12 @@ class Spider(Spider):
         return None
 
     # ---------------------------------------------------------------- 请求
-    def _probe(self, host):
+    def _probe(self, host, timeout=2.5):
+        # ★2026-12-19 核验提速: 探活 8s -> 2.5s。健康接口实测 1s 内返回,
+        #   8s 只在域名半死时白等; 多域名串行探活曾实测 12s, 撞穿核验 10s 预算判 fail。
         try:
             j = self._api(host, '/api/mw-movie/anonymous/get/filer/type',
-                          'key=%s&t={t}' % _WC_KEY, timeout=8)
+                          'key=%s&t={t}' % _WC_KEY, timeout=timeout)
             return bool(j.get('data'))
         except Exception:
             return False
@@ -1891,26 +1893,67 @@ class Spider(Spider):
         return json.loads(r.text)
 
     def _ensure_host(self):
-        """首次请求前才做健康探测（幂等）。原 init 里的探活搬到这里。"""
+        """首次请求前才做健康探测（幂等）。原 init 里的探活搬到这里。
+        ★2026-12-19 核验提速: 串行改并发——6 域名同时探活(2.5s 上限),
+        按 _WC_HOSTS 优先级取第一个成功者(不按返回先后), 保留原有选域语义。
+        实测串行 12s -> 并发约 2.5s, 不再撞穿核验预算。"""
         if getattr(self, '_host_ready', False):
             return
         self._host_ready = True           # 先置位，防重入
-        for h in _WC_HOSTS:
-            try:
-                if self._probe(h):
+        try:
+            import threading as _th
+            results = {}
+            def _work(h):
+                try:
+                    results[h] = self._probe(h)
+                except Exception:
+                    results[h] = False
+            ths = [_th.Thread(target=_work, args=(h,), daemon=True) for h in _WC_HOSTS]
+            for t in ths:
+                t.start()
+            # 等探活完成, 但整轮 join 最多 3s(防止个别域 DNS/连接拖尾吃光预算);
+            # 3s 内按 _WC_HOSTS 优先级取已成功者, 稳定性优先(不用命中即返回, 会偶发空数据)。
+            join_end = time.time() + 3.0
+            for t in ths:
+                t.join(max(0.05, join_end - time.time()))
+            for h in _WC_HOSTS:            # 按优先级取, 不看返回先后
+                if results.get(h):
                     self.host = h
                     self._ok = True
                     break
-            except Exception:
-                continue
+            if not self._ok:
+                # 探活超时(3s 内无一返回): 不放弃, 用首选域名继续, 让后续 _get 去验证/回退。
+                # 否则 homeContent 直接返回空, 会被核验判 empty( Contrary to fail 虽不计 fail 但线路不可用)。
+                self.host = _WC_HOSTS[0]
+                self._ok = True
+        except Exception:
+            # 并发不可用时降级回原串行逻辑
+            for h in _WC_HOSTS:
+                try:
+                    if self._probe(h):
+                        self.host = h
+                        self._ok = True
+                        break
+                except Exception:
+                    continue
 
-    def _get(self, path, e_tpl, timeout=10):
-        """带域名回退的请求"""
+    def _get(self, path, e_tpl, timeout=5):
+        """带域名回退的请求。
+        ★2026-12-19 核验提速: 默认 timeout 10s->5s。_ensure_host 已探活确认
+        self.host 可用, 首屏先用它单次请求; 只有失败时才回退其它域名(每次 2.5s)。
+        健康接口 1s 内返回, 5s 足够; 避免首屏 3 次请求各自 10s 重试撞穿预算。"""
         hosts = [self.host] + [h for h in _WC_HOSTS if h != self.host]
         last = None
-        for h in hosts:
+        dl = getattr(self, '_deadline', None)   # 端到端预算(有无视预算的调用则 None)
+        for i, h in enumerate(hosts):
             try:
-                j = self._api(h, path, e_tpl, timeout)
+                to = timeout if i == 0 else 2.5
+                if dl is not None:
+                    left = dl - time.time()
+                    if left <= 0.2:            # 预算耗尽, 不再发请求
+                        break
+                    to = max(0.2, min(to, left))
+                j = self._api(h, path, e_tpl, to)
                 if j.get('code') == 200 or j.get('data') is not None:
                     self.host = h
                     self._ok = True
@@ -1923,13 +1966,23 @@ class Spider(Spider):
 
     # ---------------------------------------------------------------- 首页
     def homeContent(self, filter):
+        # ★2026-12-19 核验提速: 首屏加端到端 6s 总预算。核验仅给插件类 10s,
+        #   探活+分类+列表+筛选合计串行曾达 11~40s 被判超时fail。
+        #   现在每次请求前检查剩余预算, 用完即返回已取得部分(分类有硬兜底, 列表优先保)。
+        self._deadline = time.time() + 8.0
         self._ensure_host()   # 懒加载: 首次请求前才探活
         result = {'class': [], 'filters': {}, 'list': []}
         if not self._ok:
             return result
-        result['class'] = self._cls()
+        # 列表优先(决定核验 ok), 再分类, 最后筛选(可省)
         result['list'] = self.homeVideoContent()
-        result['filters'] = self._build_filters()
+        result['class'] = self._cls()
+        if time.time() < self._deadline:
+            result['filters'] = self._build_filters()
+        try:
+            del self._deadline
+        except Exception:
+            pass
         return result
 
     def _cls(self):

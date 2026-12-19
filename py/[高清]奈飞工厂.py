@@ -1625,8 +1625,10 @@ class Spider(Spider):
                 hosts.append(u)
 
         try:
+            # ★2026-12-19 核验提速: 发布页 12s -> 4s。该页是小 HTML, 健康时 1s 内返回;
+            #   12s 只在发布页半死时白等, 直接撞穿核验 10s 预算判 fail。超时静默降级到下方静态 HOSTS。
             r = _net.get(self.nav, headers={
-                'User-Agent': self.headers['User-Agent']}, timeout=12)
+                'User-Agent': self.headers['User-Agent']}, timeout=4)
             r.encoding = r.apparent_encoding or 'utf-8'
             t = r.text
             # 主区块优先：按「回家主地址」标题之后的块先收
