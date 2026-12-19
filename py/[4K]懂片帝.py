@@ -2,7 +2,7 @@
 # 懂片帝 - TVBox / 追剧影视 通用 Python 爬虫
 # 站点：https://dongpian23.com（canonical: dongpiandi.ai，#200 从 dongpian17 迁移）
 # 接口：/v1/* REST API（HMAC-SHA256 请求签名，换行分隔）
-# tab：全部(AI找剧)/最近更新/电视剧/电影/动漫/综艺/短剧；筛选按 bootstrap.catalog_ui 落地
+# tab：最近更新/电视剧/电影/动漫/综艺/短剧（2026-12-19 去除「全部」tab）；筛选按 bootstrap.catalog_ui 落地
 import sys
 import json
 import time
@@ -96,8 +96,9 @@ class Spider(BaseSpider):
     # tab = bootstrap.catalog_ui.channels（对齐站点，#200）
     # 站点 7 个频道：AI找剧(recommend)/最近更新(updates)/电视剧/电影/动漫/综艺/短剧。
     # TVBox 侧用 all 承载「AI找剧」推荐流，updates 单列「最近更新」，其余按 kind。
+    # 2026-12-19：按用户要求去除「全部」tab（all 频道不再出现在 tab 栏；
+    # categoryContent 仍兼容 tid='all' 的旧配置请求，仅不展示入口）。
     KINDS = [
-        ("all", "全部"),
         ("updates", "最近更新"),
         ("series", "电视剧"),
         ("movie", "电影"),
