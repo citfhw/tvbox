@@ -11,6 +11,9 @@
 #      PLATFORM_NOT_ALLOWED（服务端只读 body.vodFrom，与 UA/头部无关）；
 #   4) _dd_pin_zj4k：线路列表 ZJ4K 置顶（必须排在 _lq 码率排序补丁之后）。
 # ============================================================================
+#
+# 2026-12-19 去内联依赖：移除 vendor_inline 块与主体对共享模块 _net/_playcache/_codec/_playlines
+#   的引用，脚本单文件自包含（Marco Movie 精简 CPython 可加载）；播放缓存/HEVC 换线/线路后处理降级关闭。
 import sys, re, time, json, hashlib, base64, html
 from urllib.parse import quote
 sys.path.append('..')
@@ -132,25 +135,23 @@ except Exception:
         def destroy(self):
             pass
 
-# 共享 keep-alive 连接池(减少同域重复握手); 缺 _net.py 时退化为原 requests 行为
-try:
-    import _net
-except Exception:
-    class _net(object):   # 兜底：懒导入 requests，单文件搬走也能跑
-        get = staticmethod(lambda *a, **k: __import__('requests').get(*a, **k))
-        post = staticmethod(lambda *a, **k: __import__('requests').post(*a, **k))
-        head = staticmethod(lambda *a, **k: __import__('requests').head(*a, **k))
-        request = staticmethod(lambda *a, **k: __import__('requests').request(*a, **k))
+# 内置请求转发（2026-12-19 去内联依赖）：懒导入 requests，单文件自包含，不依赖外部 _net 模块
+class _net(object):
+    get = staticmethod(lambda *a, **k: __import__('requests').get(*a, **k))
+    post = staticmethod(lambda *a, **k: __import__('requests').post(*a, **k))
+    head = staticmethod(lambda *a, **k: __import__('requests').head(*a, **k))
+    request = staticmethod(lambda *a, **k: __import__('requests').request(*a, **k))
 HOSTS = ['https://323433ssdfd.top', 'https://duoduosdf12223234334.top', 'https://xds2435u23422342342u.top', 'https://dduotv01.top']
 HOST = HOSTS[0]
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36'
 F = 'WF-2c064bc5b3400788f31b848849bc3a60f835423ba2dfe69d7ea93974c216e4f2'
 SK = 'WEB-50a8e9c84a1dc05669a692ded99a2dac46527229e607a7be15db88dbc59059d1'
 ID = 'com.web.player'
-W = 'ddtvf65f3a83d6d9ad6f'
+W = 'ddtvf65f3a83d8d9ad6f'                        # web-sign 常量（2026-12-19 站点升级 d6→d8；init 优先从首页 JS 动态提取）
 XC = '8f3d2a1c7b6e5d4c9a0b1f2e3d4c5b6a'
 RELEASE_URL = 'https://duoduozhuiju.com'          # 官方永久发布页（只做线路发现，不承载接口）
 _DD_HOSTS_CACHE = {'ts': 0, 'hosts': []}
+_DD_SIGN_CACHE = {'ts': 0, 'sign': '', 'client': ''}   # web-sign / X-Client 动态发现缓存(6h)
 _SHOW2RAW = {}                                     # 显示名 -> 接口 vod_play_from（真实解码 flag）
 
 
@@ -183,6 +184,67 @@ def _dd_discover_hosts(timeout=4):
         _DD_HOSTS_CACHE['ts'] = now
         _DD_HOSTS_CACHE['hosts'] = list(found)
     return found or list(HOSTS)
+
+
+def _dd_discover_sign(hosts=None, timeout=5, force=False):
+    """从首页 SPA 的 /assets/index-*.js 动态提取当前 web-sign / X-Client 常量（6h 缓存），
+    失败回落内置 W/XC。2026-12-19 站点升级 web-sign(d6→d8)，旧常量全部 456 后新增。
+    force=True 时忽略缓存强制刷新（请求失败时由 _get 触发）。"""
+    now = time.time()
+    if not force and _DD_SIGN_CACHE['sign'] and now - _DD_SIGN_CACHE['ts'] < 21600:
+        return _DD_SIGN_CACHE['sign'], _DD_SIGN_CACHE['client']
+    sign, client = W, XC
+    try:
+        import ssl as _s, urllib.request as _u
+        ctx = _s.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = _s.CERT_NONE
+
+        def _get(u):
+            req = _u.Request(u, headers={'User-Agent': UA})
+            return _u.urlopen(req, timeout=timeout, context=ctx).read().decode('utf-8', 'ignore')
+
+        for base in (hosts or HOSTS):
+            base = str(base).rstrip('/')
+            try:
+                html_txt = _get(base + '/')
+            except Exception:
+                continue
+            srcs = re.findall(r'<script[^>]+src=["\']([^"\']+?\.js[^"\']*)["\']', html_txt)
+            got = False
+            for src in srcs:
+                if src.startswith('//'):
+                    src = 'https:' + src
+                elif src.startswith('/'):
+                    src = base + src
+                elif not src.startswith('http'):
+                    continue
+                try:
+                    js = _get(src)
+                except Exception:
+                    continue
+                mvar = re.search(r'\[["\']web-sign["\']\]\s*=\s*([A-Za-z_$][\w$]*)', js)
+                if mvar:
+                    mv = re.search(r'\b' + re.escape(mvar.group(1)) + r'\s*=\s*["\']([^"\']+)["\']', js)
+                    if mv:
+                        sign = mv.group(1)
+                        got = True
+                if not got:
+                    m = re.search(r'["\'](ddtvf[0-9a-zA-Z]+)["\']', js)
+                    if m:
+                        sign = m.group(1)
+                        got = True
+                m2 = re.search(r'["\']X-Client["\']\s*:\s*["\']([^"\']+)["\']', js)
+                if m2:
+                    client = m2.group(1)
+                if got:
+                    break
+            if got:
+                break
+    except Exception:
+        pass
+    _DD_SIGN_CACHE.update({'ts': now, 'sign': sign, 'client': client})
+    return sign, client
 
 
 CATEGORIES = [{'type_id': '1', 'type_name': '电影'}, {'type_id': '2', 'type_name': '剧集'}, {'type_id': '3', 'type_name': '动漫'}, {'type_id': '4', 'type_name': '综艺'}]
@@ -325,10 +387,8 @@ def _parse_pb(b):
             i += 4
     return fields
 
-try:
-    from _playcache import PlayCache, SeqPrefetch
-except Exception:
-    PlayCache = SeqPrefetch = None
+# 2026-12-19 去内联依赖：原共享模块 _playcache 不再随脚本分发，播放缓存/集序预取降级关闭（字段保留兼容）
+PlayCache = SeqPrefetch = None
 
 
 
@@ -339,7 +399,7 @@ class Spider(Spider):
         self.hosts = list(HOSTS)
 
     def init(self, extend=""):
-        # 播放结果缓存 + 集序链预取(秒切); _playcache 缺失时自动降级为原行为
+        # 播放结果缓存 + 集序链预取（去内联后降级关闭，字段保留兼容）
         self._pc = PlayCache(ttl=300, maxsize=120) if PlayCache else None
         self._seq = SeqPrefetch(self._pc, max_inflight=2) if (SeqPrefetch and self._pc) else None
         self.__init__()
@@ -380,11 +440,21 @@ class Spider(Spider):
         return b''
 
     def _get(self, path, params=None):
-        for _ in range(2):
+        for _i in range(2):
             r = self._fetch(HOST + path, params=params, headers=self.h)
             if r:
                 try:
                     return json.loads(r)
+                except Exception:
+                    pass
+            if _i == 0:
+                # 请求失败（如 web-sign 过期 456）→ 从首页 JS 强制刷新签名再重试一次
+                try:
+                    _sg, _xc = _dd_discover_sign(self.hosts, force=True)
+                    if _sg:
+                        self.h['web-sign'] = _sg
+                    if _xc:
+                        self.h['X-Client'] = _xc
                 except Exception:
                     pass
             time.sleep(0.3)
@@ -954,80 +1024,6 @@ try:
 except Exception:
     pass
 # ======================= [自动补丁结束] 线路按码率排序 =======================
-
-# ============================================================================
-# [自动补丁] HEVC 换线保护 _HX_HEVC_GUARD
-# ----------------------------------------------------------------------------
-# 症状：某条线路只有声音、画面 320x240 黑屏 —— 视频轨是 HEVC(H.265)，设备不支持硬解。
-# 做法：播放前看流头部（TS 解 PMT / MP4-MKV 看容器头，见 py/_codec.py），
-#       命中 HEVC 就改播同集其它线路；探测失败或全线 HEVC 时原样返回，绝不误杀。
-# 关闭：把 _codec.SKIP_HEVC 置 0；卸载：删掉本段即可（不改动任何原有代码）。
-# ============================================================================
-def _hx_install_guard():
-    try:
-        import _codec as _cx
-    except Exception:
-        return
-    try:
-        _sp = Spider
-        _d0 = _sp.detailContent
-        _p0 = _sp.playerContent
-    except Exception:
-        return
-    if getattr(_sp, "_hx_guarded", False):
-        return
-
-    def _hx_scope(self):
-        try:
-            return str(self.__class__.__module__)
-        except Exception:
-            return ""
-
-    def _hx_detail(self, *a, **kw):
-        r = _d0(self, *a, **kw)
-        try:
-            _cx.remember(r, _hx_scope(self))
-        except Exception:
-            pass
-        return r
-
-    def _hx_raw(self, f, i):
-        try:
-            return _p0(self, f, i)
-        except TypeError:
-            return _p0(self, f, i, None)
-
-    def _hx_play(self, *a, **kw):
-        r = _p0(self, *a, **kw)
-        try:
-            f = a[0] if a else kw.get("flag")
-            i = a[1] if len(a) > 1 else kw.get("id")
-            r = _cx.guard(r, f, i, lambda f2, i2: _hx_raw(self, f2, i2),
-                          scope=_hx_scope(self))
-        except Exception:
-            pass
-        return r
-
-    _sp.detailContent = _hx_detail
-    _sp.playerContent = _hx_play
-    _sp._hx_guarded = True
-
-
-_hx_install_guard()
-
-# ============ 播放线路统一后处理 (2026-10-31) ============
-# 规则(见 _playlines.py): 4K > 2K > 1080P > 720P 置顶排序; 线路数 > 5 时
-# 只保留 5 条优选(高分辨率/高码率/可播), 低分辨率、低速、死链删除;
-# 腾讯/爱奇艺/优酷/芒果/bilibili 线路不参与 5 条配额, 始终保留。
-def _playlines_hook():
-    try:
-        import _playlines as _pl
-        _pl.install(Spider)
-    except Exception:
-        pass
-
-
-_playlines_hook()
 
 # ======================= [自动补丁] ZJ4K 置顶（须在码率排序之后） =======================
 def _dd_pin_zj4k(result):
