@@ -20,7 +20,17 @@ try:
 except Exception:
     BaseSpider = None
 
-requests.packages.urllib3.disable_warnings()
+# 关闭 urllib3 的 InsecureRequestWarning 只是提示性操作。
+# Marco Movie 内置精简 CPython 里 requests 会降级成纯 urllib 兜底（没有 packages 属性），
+# 直接访问 requests.packages.urllib3 会在 import 期抛 AttributeError 导致整源加载失败。
+try:
+    requests.packages.urllib3.disable_warnings()
+except Exception:
+    try:
+        import warnings
+        warnings.filterwarnings("ignore")
+    except Exception:
+        pass
 
 if BaseSpider is None:
     class BaseSpider(object):
@@ -340,10 +350,15 @@ class Spider(BaseSpider):
             cards = d.get("cards") if isinstance(d, dict) else None
             if cards:
                 return d
-            # 判定是否熔断：source_statuses 全 failed
+            # 熔断判定：source_statuses 里没有任何一个源是 ok（全 failed）才退避重试。
+            # ★ 2026-12-19：旧写法 all(status == "ok") 会被 "skipped"（未启用源）误判成熔断，
+            #   /v1/feed/home 实际返回 ["ok","ok","ok","ok","skipped"] 且无顶层 cards（内容在
+            #   sections[].cards），曾导致每次首页推荐白等 1.5s+3s 退避（总耗时 10~13s，超插件预算）。
             statuses = d.get("source_statuses") or []
-            if statuses and all(s.get("status") == "ok" for s in statuses):
+            if statuses and any(s.get("status") == "ok" for s in statuses):
                 return d  # 服务端确认真的空（不是熔断）
+            if isinstance(d, dict) and d.get("sections"):
+                return d  # 首页 feed：有 sections 即为有效响应
             if i < tries - 1:
                 time.sleep(1.5 * (i + 1))  # 熔断退避 1.5s/3s，压站过快时自愈
         return last

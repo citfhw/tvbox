@@ -177,6 +177,36 @@ except Exception:
         request = staticmethod(lambda *a, **k: __import__('requests').request(*a, **k))
 
 
+def _encode_multipart(fields):
+    """把 getfiles() 的 {name: (None, value)} 手工编码成 multipart/form-data 字节体。
+    ★ 2026-12-19 兼容 Marco Movie：其精简 CPython 下 requests 会降级为纯 urllib 兜底，
+      该兜底不实现 files= 参数（会被忽略 → POST 空体 → 服务端返回字符串 → 首页异常判失效）。
+      手工拼 body 走 data=，真 requests 与 urllib 兜底都识别。"""
+    boundary = "----TVBoxFormBoundary%08x%08x" % (int(time.time()) & 0xffffffff, id(fields) & 0xffffffff)
+    parts = []
+    for name, item in fields.items():
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            filename, value = item
+        else:
+            filename, value = None, item
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", "replace")
+        disp = 'Content-Disposition: form-data; name="%s"' % str(name).replace('"', '%22')
+        if filename:
+            disp += '; filename="%s"' % str(filename).replace('"', '%22')
+        parts.append(("--%s\r\n%s\r\n\r\n%s\r\n" % (boundary, disp, value)).encode("utf-8"))
+    parts.append(("--%s--\r\n" % boundary).encode("utf-8"))
+    return b"".join(parts), "multipart/form-data; boundary=%s" % boundary
+
+
+def _post_form(url, fields, headers=None, timeout=15):
+    """multipart POST 并直接解析 JSON（不依赖 requests 的 files= 支持）。"""
+    body, ctype = _encode_multipart(fields)
+    h = dict(headers or {})
+    h["Content-Type"] = ctype
+    return _net.post(url, headers=h, data=body, timeout=timeout).json()
+
+
 class Spider(Spider):
 
     def init(self, extend=""):
@@ -217,7 +247,7 @@ class Spider(Spider):
     TOP_TYPE_KEYS = ()
 
     def homeContent(self, filter):
-        data=_net.post(f'{self.host}/v3/type/top_type',headers=self.headers,files=self.getfiles({'': (None, '')})).json()
+        data=_post_form(f'{self.host}/v3/type/top_type',self.getfiles({'': (None, '')}),headers=self.headers)
         result = {}
         classes = []
         filters = {}
@@ -311,10 +341,9 @@ class Spider(Spider):
 
                     def probe(t):
                         try:
-                            r = _net.post(
-                                f'{self.host}/v3/home/type_search', headers=self.headers,
-                                files=self.getfiles({'type_id': (None, t), 'limit': (None, '12'),
-                                                     'page': (None, '1')}), timeout=5).json()
+                            r = _post_form(
+                                f'{self.host}/v3/home/type_search',self.getfiles({'type_id': (None, t), 'limit': (None, '12'),
+                                                     'page': (None, '1')}), headers=self.headers, timeout=5)
                         except Exception:
                             return t, False
                         return t, (str(r.get('code')) == '1'
@@ -338,7 +367,7 @@ class Spider(Spider):
             classes[:] = [c for c in classes if str(c['type_id']) not in dead]
 
     def homeVideoContent(self):
-        data=_net.post(f'{self.host}/v3/type/tj_vod',headers=self.headers,files=self.getfiles({'': (None, '')})).json()
+        data=_post_form(f'{self.host}/v3/type/tj_vod',self.getfiles({'': (None, '')}),headers=self.headers)
         # cai / loop 任一缺失都会让整个首页变空白（原来就是 KeyError 直接抛出），这里逐个兜底
         d=data.get('data') or {}
         lst=(d.get('cai') or [])+(d.get('loop') or [])
@@ -353,7 +382,7 @@ class Spider(Spider):
         for k,v in extend.items():
             if k=='extend':k='class'
             files[k] = (None, v)
-        data=_net.post(f'{self.host}/v3/home/type_search',headers=self.headers,files=self.getfiles(files)).json()
+        data=_post_form(f'{self.host}/v3/home/type_search',self.getfiles(files),headers=self.headers)
         result = {}
         result['list'] = self.getv((data.get('data') or {}).get('list') or [])
         result['page'] = pg
@@ -366,7 +395,7 @@ class Spider(Spider):
         return result
 
     def detailContent(self, ids):
-        data=_net.post(f'{self.host}/v3/home/vod_details',headers=self.headers,files=self.getfiles({'vod_id': (None, ids[0])})).json()
+        data=_post_form(f'{self.host}/v3/home/vod_details',self.getfiles({'vod_id': (None, ids[0])}),headers=self.headers)
         v=data.get('data') or {}
         vod = {
             # 原来漏了 vod_id / vod_pic：详情页没封面，收藏与播放历史也认不出片子
@@ -422,7 +451,7 @@ class Spider(Spider):
             'page': (None, pg),
             'keyword': (None, key),
         }
-        data=_net.post(f'{self.host}/v3/home/search',headers=self.headers,files=self.getfiles(files)).json()
+        data=_post_form(f'{self.host}/v3/home/search',self.getfiles(files),headers=self.headers)
         # 补 pagecount/limit/total，否则搜索结果在壳里翻不了页
         lst = self.getv((data.get('data') or {}).get('list') or [])
         return {'list':lst,'page':pg,
