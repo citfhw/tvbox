@@ -147,7 +147,9 @@ UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 
 F = 'WF-2c064bc5b3400788f31b848849bc3a60f835423ba2dfe69d7ea93974c216e4f2'
 SK = 'WEB-50a8e9c84a1dc05669a692ded99a2dac46527229e607a7be15db88dbc59059d1'
 ID = 'com.web.player'
-W = 'ddtvf65f3a83d8d9ad6f'                        # web-sign 常量（2026-12-19 站点升级 d6→d8；init 优先从首页 JS 动态提取）
+W = 'ddtvf65f3a83d6d9ad6f'                        # web-sign 常量（2026-12-26 服务端回退 d6；2026-12-19 d8 曾生效，两者互备）
+W_ALT = 'ddtvf65f3a83d8d9ad6f'                    # 备用 web-sign（与 W 互切，服务端换值时自动命中）
+_SIGN_BAD_CODES = (456, 457, 458)                 # 应用层鉴权失败码：456 无效登录 / 457、458 用户名为空
 XC = '8f3d2a1c7b6e5d4c9a0b1f2e3d4c5b6a'
 RELEASE_URL = 'https://duoduozhuiju.com'          # 官方永久发布页（只做线路发现，不承载接口）
 _DD_HOSTS_CACHE = {'ts': 0, 'hosts': []}
@@ -187,13 +189,14 @@ def _dd_discover_hosts(timeout=4):
 
 
 def _dd_discover_sign(hosts=None, timeout=5, force=False):
-    """从首页 SPA 的 /assets/index-*.js 动态提取当前 web-sign / X-Client 常量（6h 缓存），
-    失败回落内置 W/XC。2026-12-19 站点升级 web-sign(d6→d8)，旧常量全部 456 后新增。
-    force=True 时忽略缓存强制刷新（请求失败时由 _get 触发）。"""
+    """动态取 web-sign / X-Client（6h 缓存）：首页 JS 提取值与内置 W/W_ALT 一起作为候选，
+    逐个用 /api.php/web/index/home 实测，第一个 code==200 的才采用。
+    2026-12-26 站点服务端回到 d6 而前端 JS 仍写 d8，只信 JS 会被 458 LOGIN_USERNAME_EMPTY
+    卡死，故以服务端实测为准；force=True 忽略缓存（_get 鉴权失败时触发）。"""
     now = time.time()
     if not force and _DD_SIGN_CACHE['sign'] and now - _DD_SIGN_CACHE['ts'] < 21600:
         return _DD_SIGN_CACHE['sign'], _DD_SIGN_CACHE['client']
-    sign, client = W, XC
+    js_sign, client = '', XC
     try:
         import ssl as _s, urllib.request as _u
         ctx = _s.create_default_context()
@@ -227,12 +230,12 @@ def _dd_discover_sign(hosts=None, timeout=5, force=False):
                 if mvar:
                     mv = re.search(r'\b' + re.escape(mvar.group(1)) + r'\s*=\s*["\']([^"\']+)["\']', js)
                     if mv:
-                        sign = mv.group(1)
+                        js_sign = mv.group(1)
                         got = True
                 if not got:
                     m = re.search(r'["\'](ddtvf[0-9a-zA-Z]+)["\']', js)
                     if m:
-                        sign = m.group(1)
+                        js_sign = m.group(1)
                         got = True
                 m2 = re.search(r'["\']X-Client["\']\s*:\s*["\']([^"\']+)["\']', js)
                 if m2:
@@ -243,8 +246,37 @@ def _dd_discover_sign(hosts=None, timeout=5, force=False):
                 break
     except Exception:
         pass
-    _DD_SIGN_CACHE.update({'ts': now, 'sign': sign, 'client': client})
-    return sign, client
+    cands = []
+    for s in (W, js_sign, W_ALT):
+        if s and s not in cands:
+            cands.append(s)
+    picked = ''
+    try:
+        import ssl as _s2, urllib.request as _u2
+        ctx2 = _s2.create_default_context()
+        ctx2.check_hostname = False
+        ctx2.verify_mode = _s2.CERT_NONE
+        for base in (hosts or HOSTS):
+            b = str(base).rstrip('/')
+            for s in cands:
+                try:
+                    req = _u2.Request(b + '/api.php/web/index/home',
+                                      headers={'User-Agent': UA, 'web-sign': s, 'X-Client': client,
+                                               'Accept': 'application/json'})
+                    txt = _u2.urlopen(req, timeout=timeout, context=ctx2).read().decode('utf-8', 'ignore')
+                    if '"code":200' in txt or '"code": 200' in txt:
+                        picked = s
+                        break
+                except Exception:
+                    continue
+            if picked:
+                break
+    except Exception:
+        pass
+    if not picked:
+        picked = W                    # 探测全失败：回落已知可用常量，交给 _get 换线路重试
+    _DD_SIGN_CACHE.update({'ts': now, 'sign': picked, 'client': client})
+    return picked, client
 
 
 CATEGORIES = [{'type_id': '1', 'type_name': '电影'}, {'type_id': '2', 'type_name': '剧集'}, {'type_id': '3', 'type_name': '动漫'}, {'type_id': '4', 'type_name': '综艺'}]
@@ -409,56 +441,103 @@ class Spider(Spider):
             pass
 
     def _fetch(self, url, params=None, headers=None, data=None, method='GET'):
+        now = time.time()
+        bad = getattr(self, '_bad_hosts', None)
+        if bad is None:
+            bad = self._bad_hosts = {}
         hosts = [self._host] + [h for h in (self.hosts or HOSTS) if h != self._host]
+        # 冷却中的域名排到最后，避免每次请求都等挂掉主机超时（之前 dduotv01 必等 6s）
+        hosts.sort(key=lambda h: 0 if (now - bad.get(h, 0) > 300) else 1)
+        try:
+            import requests as _rq
+            try:
+                _rq.packages.urllib3.disable_warnings()
+            except Exception:
+                pass
+        except Exception:
+            _rq = None
         for host in hosts:
             u = url.replace(HOST, host, 1) if HOST in url else url
             try:
-                import requests
-                kw = dict(timeout=6, verify=False)
-                if method == 'POST':
-                    r = _net.post(u, params=params, headers=headers, data=data, **kw)
+                if _rq is not None:
+                    kw = dict(timeout=4, verify=False)
+                    if method == 'POST':
+                        r = _rq.post(u, params=params, headers=headers, data=data, **kw)
+                    else:
+                        r = _rq.get(u, params=params, headers=headers, **kw)
+                    body = r.content
+                    ok = (r.status_code == 200 or r.status_code in _SIGN_BAD_CODES)
                 else:
-                    r = _net.get(u, params=params, headers=headers, **kw)
-                if r.status_code == 200:
+                    import urllib.request as _ur, urllib.error as _ue, ssl
+                    ctx = ssl.create_default_context()
+                    ctx.check_hostname = False
+                    ctx.verify_mode = ssl.CERT_NONE
+                    u2 = u
+                    if params:
+                        u2 += ('&' if '?' in u2 else '?') + '&'.join('%s=%s' % (k, quote(str(v))) for k, v in params.items())
+                    req = _ur.Request(u2, data=data, headers=headers or {})
+                    try:
+                        body = _ur.urlopen(req, timeout=4, context=ctx).read()
+                        ok = True
+                    except _ue.HTTPError as _he:
+                        ok = _he.code in _SIGN_BAD_CODES
+                        body = _he.read() if ok else b''
+                if ok and body:
                     self._host = host
-                    return r.content
+                    bad.pop(host, None)
+                    return body
+                bad[host] = now
             except Exception:
-                pass
-            try:
-                import urllib.request, ssl
-                ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-                if params:
-                    u += ('&' if '?' in u else '?') + '&'.join('%s=%s' % (k, quote(str(v))) for k, v in params.items())
-                req = urllib.request.Request(u, data=data, headers=headers or {})
-                r = urllib.request.urlopen(req, timeout=6, context=ctx)
-                self._host = host
-                return r.read()
-            except Exception:
-                pass
+                bad[host] = now
         return b''
 
     def _get(self, path, params=None):
-        for _i in range(2):
-            r = self._fetch(HOST + path, params=params, headers=self.h)
-            if r:
-                try:
-                    return json.loads(r)
-                except Exception:
-                    pass
-            if _i == 0:
-                # 请求失败（如 web-sign 过期 456）→ 从首页 JS 强制刷新签名再重试一次
-                try:
-                    _sg, _xc = _dd_discover_sign(self.hosts, force=True)
-                    if _sg:
-                        self.h['web-sign'] = _sg
-                    if _xc:
-                        self.h['X-Client'] = _xc
-                except Exception:
-                    pass
-            time.sleep(0.3)
-        return {}
+        # 成功/业务错误判定：code 为 200 或响应无 code 字段才算成功；
+        # 456/457/458 是应用层鉴权码（web-sign 失效），必须换签名重试而不是当数据返回。
+        def _one(sign):
+            h = dict(self.h)
+            if sign:
+                h['web-sign'] = sign
+            r = self._fetch(HOST + path, params=params, headers=h)
+            if not r:
+                return None
+            try:
+                j = json.loads(r)
+            except Exception:
+                return None
+            if isinstance(j, dict):
+                c = j.get('code')
+                if c in (None, 200, '200'):
+                    if sign and self.h.get('web-sign') != sign:
+                        self.h['web-sign'] = sign    # 记住实测可用签名，后续 player/decode 复用
+                    return j
+                return None
+            return None
+
+        cur = self.h.get('web-sign') or W
+        j = _one(cur)
+        if j is not None:
+            return j
+        # 1) 内置两个候选互切（d6 / d8）
+        for s in (W, W_ALT):
+            if s and s != cur:
+                j = _one(s)
+                if j is not None:
+                    return j
+        # 2) 强制重新发现：JS 提取值 + 内置候选逐个实测，再打目标接口
+        try:
+            _sg, _xc = _dd_discover_sign(self.hosts, force=True)
+            if _xc:
+                self.h['X-Client'] = _xc
+            if _sg:
+                j = _one(_sg)
+                if j is not None:
+                    return j
+        except Exception:
+            pass
+        time.sleep(0.2)
+        j = _one(self.h.get('web-sign') or W)      # 3) 瞬时抖动 / 换主机后再兜一次
+        return j if j is not None else {}
 
     def _norm(self, v):
         return {'vod_id': v.get('vod_id'), 'vod_name': v.get('vod_name'),
@@ -615,6 +694,11 @@ class Spider(Spider):
                     fields = _parse_pb(r)
                     if fields.get(1) == 1 and fields.get(3):
                         return {'parse': 0, 'url': fields[3]}
+                    _msg = str(fields.get(2) or '')
+                    # 服务端明确业务失败（如 NB蓝光「解码失败，返回原始URL」）每次要等 ~3.5s，
+                    # 重试不会变成功，直接跳出省一次等待
+                    if _msg and ('失败' in _msg or '未知' in _msg or 'NOT' in _msg.upper()):
+                        break
                 except Exception:
                     pass
                 time.sleep(0.2)

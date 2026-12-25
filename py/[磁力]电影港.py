@@ -44,8 +44,8 @@
 #     电影 tab 不受影响，仍用版本名（如 `4K 国粤双语`）。
 #   * 选集名（vod_play_url）= 集号（`01-04`）；同组内同名（同集不同画质）才补
 #     `4K`/`1080P`；整条名字都是画质标签的电影标题改用 `_ver_label()`，**绝不回落「磁力」**。
-#   * magnet 链接交出去前走 `_mag_clean()`：去 `xl=`、把带水印的 `dn=` 改写成干净片名，
-#     保留 `xt=`/`tr=`。
+#   * magnet 链接交出去前走 `_mag_clean()`：去 `xl=`（体积字节数，避免壳端再挂 `[1.05 GB]`
+#     角标）、把带水印的 `dn=` 改写成干净片名，保留 `xt=`/`tr=`。
 #   **壳端限制（脚本改不了）**：OK影视 播磁力时，选集条目的文字与 `[860.8 MB]` 体积
 #     来自种子内部文件清单（logcat: `cache/thunder/<hash>/<btih>.torrent?name=…&index=N`），
 #     所以选集里仍会看到种子作者塞的「[最新电影www.dyg7.com]」尾巴与体积角标。
@@ -163,65 +163,177 @@ def _clean(s):
 
 
 _SESSION = None
+_SESSION_ALT = None
 _SESS_LOCK = threading.Lock()
 # 站点只有 1 个 IP（43.231.8.164），但 TCP 建连抖动极大：实测同步 10 次，
 # time_connect 出现 0.07s / 3.07s / 11.14s——SYN 丢包后走系统重传（1s/2s/4s），
-# 用户侧就是"点开分类转圈十几秒"。对策两条：
-#   ① 全局 Session 复用连接（keep-alive），省掉后续每次 0.4~0.6s 的 TLS 握手；
-#   ② connect 超时压到 2.5s 自己重试——与其等系统 11s 的重传，不如立刻重发 SYN。
-_HTTP_TIMEOUT = (2.5, 12)
+# 用户侧就是"点开详情转圈十几秒"。
+# 2026-12-26 详情页提速（原方案：Session 复用 + connect 2.5s 重试 3 次，单次最坏
+# 3×(2.5+12)=43.5s；且空闲 keep-alive 被中间设备静默吞掉时会白等满读超时）：
+#   ① 两条 Session 各自 keep-alive，正常直接命中暖连接（0.2~0.3s）；
+#   ② **错峰竞速**：首发 0.65s 没回就立刻用另一条 Session 再开一条连接（同一 IP
+#      的第二条 SYN 往往直接过），谁先回用谁——不再赌单条 SYN；
+#   ③ 空闲 >4.5s 主动丢旧连接换新 Session：避开"半死 keep-alive 卡到读超时"；
+#   ④ connect 1.6s / read 6s，整次 _fetch 总预算 7s（最多两轮），详情页转圈
+#      最坏 7s 封顶；解析本身 <10ms，不是瓶颈。
+_HTTP_TIMEOUT = (1.6, 6.0)
+_IDLE_RESET = 4.5
+_HEDGE_DELAY = 0.65
+_FETCH_BUDGET = 7.0
+_LAST_PAGE_IO = 0.0
+_FETCH_POOL = None
+_FETCH_POOL_LOCK = threading.Lock()
 
 
-def _sess():
-    global _SESSION
-    if _SESSION is not None:
-        return _SESSION
+def _make_sess():
+    import requests
+    from requests.adapters import HTTPAdapter
+    try:
+        import urllib3
+        urllib3.disable_warnings()
+    except Exception:
+        pass
+    s = requests.Session()
+    s.verify = False
+    ad = HTTPAdapter(pool_connections=8, pool_maxsize=8, max_retries=0)
+    s.mount('https://', ad)
+    s.mount('http://', ad)
+    s.headers.update({'User-Agent': UA,
+                      'Accept-Language': 'zh-CN,zh;q=0.9'})
+    return s
+
+
+def _sess(alt=False):
+    global _SESSION, _SESSION_ALT
+    cur = _SESSION_ALT if alt else _SESSION
+    if cur is not None:
+        return cur
     with _SESS_LOCK:
-        if _SESSION is None:
-            import requests
-            from requests.adapters import HTTPAdapter
-            try:
-                import urllib3
-                urllib3.disable_warnings()
-            except Exception:
-                pass
-            s = requests.Session()
-            s.verify = False
-            ad = HTTPAdapter(pool_connections=8, pool_maxsize=8, max_retries=0)
-            s.mount('https://', ad)
-            s.mount('http://', ad)
-            s.headers.update({'User-Agent': UA,
-                              'Accept-Language': 'zh-CN,zh;q=0.9'})
-            _SESSION = s
-    return _SESSION
+        cur = _SESSION_ALT if alt else _SESSION
+        if cur is None:
+            cur = _make_sess()
+            if alt:
+                _SESSION_ALT = cur
+            else:
+                _SESSION = cur
+    return cur
 
 
-def _fetch(url, referer=None, timeout=None, data=None):
-    hd = {'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'}
-    if referer:
-        hd['Referer'] = referer
-    tmo = timeout or _HTTP_TIMEOUT
-    last = None
-    for _ in range(3):
+def _sess_reset():
+    global _SESSION, _SESSION_ALT
+    with _SESS_LOCK:
+        for s in (_SESSION, _SESSION_ALT):
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        _SESSION = None
+        _SESSION_ALT = None
+
+
+def _fetch_pool():
+    global _FETCH_POOL
+    if _FETCH_POOL is None:
+        with _FETCH_POOL_LOCK:
+            if _FETCH_POOL is None:
+                _FETCH_POOL = ThreadPoolExecutor(max_workers=12)
+    return _FETCH_POOL
+
+
+def _fetch_race(url, hd, budget, first_alt=False):
+    """同一 URL 最多两条连接错峰竞速，budget 秒内拿不到就返回 ''。"""
+    def _one(alt):
         try:
-            r = _sess().get(url, headers=hd, timeout=tmo)
+            r = _sess(alt).get(url, headers=hd, timeout=_HTTP_TIMEOUT)
             r.encoding = 'utf-8'
             if r.status_code < 400:
                 return r.text
-            last = r
-        except Exception as e:
-            last = e
-    return ''
+        except Exception:
+            pass
+        return ''
+
+    pool = _fetch_pool()
+    deadline = time.time() + max(0.5, budget)
+    f1 = pool.submit(_one, first_alt)
+    f2 = None
+    try:
+        done, pending = wait([f1], timeout=_HEDGE_DELAY,
+                             return_when=FIRST_COMPLETED)
+        for f in done:
+            try:
+                tx = f.result()
+            except Exception:
+                tx = ''
+            if tx:
+                return tx
+        # 首发未回（或已失败）→ 立刻用另一条 Session 再开一条连接
+        f2 = pool.submit(_one, not first_alt)
+        pending.add(f2)
+        while pending:
+            remain = deadline - time.time()
+            if remain <= 0:
+                break
+            done, pending = wait(pending, timeout=remain,
+                                 return_when=FIRST_COMPLETED)
+            if not done:
+                break
+            for f in done:
+                try:
+                    tx = f.result()
+                except Exception:
+                    tx = ''
+                if tx:
+                    return tx
+        return ''
+    finally:
+        for f in (f1, f2):
+            if f is not None:
+                f.cancel()
+
+
+def _fetch(url, referer=None, timeout=None, data=None):
+    global _LAST_PAGE_IO
+    hd = {'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'}
+    if referer:
+        hd['Referer'] = referer
+    try:
+        # 距上次页面请求超过 _IDLE_RESET 秒：旧 keep-alive 可能已被中间设备静默丢弃
+        if _LAST_PAGE_IO and (time.time() - _LAST_PAGE_IO) > _IDLE_RESET:
+            _sess_reset()
+        t0 = time.time()
+        _LAST_PAGE_IO = t0
+        budget = _FETCH_BUDGET
+        if isinstance(timeout, (tuple, list)):
+            budget = max(float(timeout[-1]), 2.0)
+        # 第一轮：暖连接首发 + 0.65s 后第二条连接竞速
+        text = _fetch_race(url, hd, min(budget * 0.7, 4.8), False)
+        if text:
+            _LAST_PAGE_IO = time.time()
+            return text
+        # 两条都失手（链路级抖动）：换全新会话，用剩余预算再赌一轮
+        remain = budget - (time.time() - t0)
+        if remain > 1.0:
+            _sess_reset()
+            text = _fetch_race(url, hd, remain, True)
+        _LAST_PAGE_IO = time.time()
+        return text or ''
+    except Exception:
+        return ''
 
 
 def _post(url, data, referer=None, timeout=None, allow_redirects=False):
+    global _LAST_PAGE_IO
     hd = {'Content-Type': 'application/x-www-form-urlencoded',
           'Referer': referer or (HOST + '/')}
     try:
+        if _LAST_PAGE_IO and (time.time() - _LAST_PAGE_IO) > _IDLE_RESET:
+            _sess_reset()
         r = _sess().post(url, data=data, headers=hd,
                          timeout=timeout or _HTTP_TIMEOUT,
                          allow_redirects=allow_redirects)
         r.encoding = 'utf-8'
+        _LAST_PAGE_IO = time.time()
         return r
     except Exception:
         return None
@@ -1010,7 +1122,7 @@ def _ep_name(t):
 def _mag_clean(u, name=''):
     """交给壳之前的 magnet 净化（2026-12-06 用户要求）：
 
-    1) 去掉 `xl=`（体积字节数）——壳端会把它渲染成选集名前面的 `[860.8 MB]` 标签；
+    1) 去掉 `xl=`（体积字节数）——壳端会把它渲染成体积角标，选集名不显示体积；
     2) `dn=` 里带站点水印（[…最新电影www.dyg7.com]），统一改写成干净片名，
        壳端也是拿 dn 当选集名显示的；
     3) `xt=`（btih）与 `tr=`（tracker）一律保留，否则下载器找不到种子/节点。
@@ -1131,6 +1243,12 @@ except Exception:
             pass
 
 
+# 详情结果短缓存（2026-12-26）：同一 url 5 分钟内只拉一次页面
+_DETAIL_CACHE = OrderedDict()      # url -> (ts, vod dict)
+_DETAIL_CACHE_LOCK = threading.Lock()
+_DETAIL_TTL = 300.0
+_DETAIL_CACHE_MAX = 24
+
 class Spider(_BaseSpider):
 
     def init(self, extend=''):
@@ -1199,15 +1317,26 @@ class Spider(_BaseSpider):
         try:
             vid = str(ids[0] if isinstance(ids, list) else ids)
             url = vid if vid.startswith('http') else HOST + vid
+            # 短 TTL 缓存：返回详情再进退、或壳二次取详情时 0 请求直接出页
+            now = time.time()
+            with _DETAIL_CACHE_LOCK:
+                hit = _DETAIL_CACHE.get(url)
+                if hit and (now - hit[0]) < _DETAIL_TTL:
+                    _DETAIL_CACHE.move_to_end(url)
+                    return {'list': [dict(hit[1])]}
             h = _fetch(url, referer=HOST + '/')
             if not h:
                 return {'list': []}
             tm = re.search(r'<title>([^<]*)</title>', h)
             name = _clean(tm.group(1)) if tm else ''
             name = re.sub(r'_?电影港.*$', '', name).strip()
-            cm = re.search(r'<div class="ct-l">.*?<img src="([^"]+)"', h, re.S) or \
+            # 手机版标题尾巴：`…[全集]-在线免费观看-`（只去尾巴，保留 [全集] 等备注）
+            name = re.sub(r'\s*[-_ ]*(?:在线免费观看|在线观看|免费观看)[-_ ]*$', '', name).strip()
+            # 海报：新版 `.ct-l` 里是 `<p><img alt="" src="...">`，属性顺序不固定，
+            # 旧正则 `<img src=` 卡死 → vod_pic 一直为空；这里放宽到任意属性顺序
+            cm = re.search(r'<div class="ct-l">.*?<img[^>]+?src="([^"]+)"', h, re.S) or \
                  re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', h)
-            pic = cm.group(1) if cm else ''
+            pic = cm.group(1).strip() if cm else ''
             # 封面图床单连接只有 6~20KB/s，点开详情后要等好几秒；改走本地代理。
             # 这里**不做预热**：详情页左侧是播放器窗口（实测不显示海报），预热只会跟
             # 播放器/后续请求抢那 40KB/s 的窄带，把"点开详情"拖得更慢。
@@ -1304,6 +1433,14 @@ class Spider(_BaseSpider):
                 'vod_play_from': '$$$'.join(play_from) if play_from else '磁力',
                 'vod_play_url': '$$$'.join(play_url),
             }
+            with _DETAIL_CACHE_LOCK:
+                _DETAIL_CACHE[url] = (time.time(), v)
+                try:
+                    _DETAIL_CACHE.move_to_end(url)
+                except Exception:
+                    pass
+                while len(_DETAIL_CACHE) > _DETAIL_CACHE_MAX:
+                    _DETAIL_CACHE.popitem(last=False)
             return {'list': [v]}
         except Exception:
             return {'list': []}

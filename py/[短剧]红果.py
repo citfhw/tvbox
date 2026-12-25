@@ -5447,8 +5447,6 @@ class _StreamHandler(BaseHTTPRequestHandler):
         vid = (query.get("vid") or query.get("id") or [""])[0]
         sid = (query.get("sid") or [""])[0]
         fmt = ((query.get("fmt") or ["xml"])[0] or "xml").lower()
-        did = (query.get("did") or [""])[0]
-        iid = (query.get("iid") or [""])[0]
         if not str(vid).isdigit():
             self._fail(400, b"missing vid")
             return
@@ -5458,7 +5456,11 @@ class _StreamHandler(BaseHTTPRequestHandler):
             _DM_HIT[vid] = time.time()
         except Exception:
             pass
-        state = _dm_get(vid, sid, did, iid, wait=_DM_WAIT)
+        _prior = _dm_state(vid)
+        if not (_prior.get("items") or []) and _prior.get("error"):
+            state = _dm_get(vid, sid, wait=min(_DM_WAIT, 10), force=True)
+        else:
+            state = _dm_get(vid, sid, wait=_DM_WAIT)
         items = state.get("items") or []
         if parsed.path.rstrip("/").endswith("debug"):
             payload = {
@@ -12641,24 +12643,14 @@ class Spider(_BaseSpider):
                 sid = ""
         if not sid:
             return {}
-        try:
-            _pair = _ensure_registered_pair()
-            did = _pair.get("device_id", "")
-            iid = _pair.get("install_id", "")
-        except Exception:
-            did = iid = ""
         query = urlencode({
             "vid": vid,
             "sid": sid,
             "fmt": "xml",
-            "did": did,
-            "iid": iid,
         })
         url = "http://127.0.0.1:%d/hg_dm?%s" % (port, query)
-        try:
-            _dm_get(vid, sid, did, iid, wait=0)
-        except Exception:
-            pass
+        # 不在这里预取：短剧预载会提前替下一集调 playerContent，两集弹幕请求
+        # 挤在一起最易撞 103001；由播放器真来取 /hg_dm 时再拉。
         _dm_push_local(url, vid)
         label = "红果弹幕"
         if _DM_IN_PLAYER == "url":
@@ -13223,7 +13215,12 @@ class Spider(_BaseSpider):
 # 弹幕 + 显季分组 移植模块（复制自参考版；弹幕签名直接走 _PureAES128，不改动本源全局 AES_BACKEND）
 # ============================================================================
 _DM_ENABLED = True          # 总开关：关掉则 playerContent 不再挂弹幕
-_DM_HOST = "api5-normal-lq.fqnovel.com"
+_DM_HOSTS = ("api5-normal-sinfonlinea.fqnovel.com", "api5-normal-lq.fqnovel.com")
+_DM_HOST = _DM_HOSTS[0]          # 兼容旧引用
+_DM_MIN_GAP = 0.28               # 两次弹幕请求最小间隔，削峰防 103001 限流
+_DM_POST_LOCK = threading.Lock()
+_DM_POST_LAST = [0.0]
+_DM_RETRY_DELAY = 6.0            # 撞上限流后隔多久补一次
 # argus / ladon 的真实签名参数(与弹幕、取流两条通道共用同一口径)
 _DM_SIGN_AID = 8662             # 红果短剧在番茄侧的 App ID
 _DM_SIGN_LICENSE = 1611921764   # argus/ladon 的 license_id
@@ -13608,9 +13605,15 @@ def _dm_query(device_id: str) -> str:
     ) % device_id
 
 
-def _dm_page(vid: str, series_id: str, start_ms: int, device_id: str,
+def _dm_page(vid: str, series_id: str, start_ms: int, device_id: str = "",
              install_id: str = "") -> tuple[list, dict, dict]:
-    """取一个时间窗的弹幕，返回 (items, common_list_info, extra)。"""
+    """取一个时间窗的弹幕，返回 (items, common_list_info, extra)。
+
+    2026-12-26 修复：红果评论接口已切 v5 签名（x-medusa/x-helios/x-khronos），
+    旧 x-argus/x-ladon 551 签法线上回 Code=110001 未知异常。复用本源已有的
+    V5 匿名身份 + _v5_sign_playback_v5，主域 api5-normal-sinfonlinea，备 lq 兜底。
+    device_id/install_id 保留为兼容参数，不参与签名。
+    """
     payload = {
         "business_param": {
             "book_id": str(series_id),
@@ -13626,49 +13629,73 @@ def _dm_page(vid: str, series_id: str, start_ms: int, device_id: str,
         "sort": 1,
     }
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    query = _dm_query(device_id)
-    headers = {
-        "content-type": "application/json; charset=utf-8",
-        "User-Agent": "com.dragon.read",
-        "accept": "application/json",
-    }
-    headers.update(_dm_sign_headers(query, body, device_id, install_id))
-    url = "https://%s/novel/commentapi/comment/list/%s/v1/?%s" % (_DM_HOST, vid, query)
-    sess = requests.Session()
-    sess.trust_env = False
-    response = sess.post(url, data=body, headers=headers, timeout=20)
-    data = _json_response(response)
-    if isinstance(data, Mapping) and data.get("code") not in (0, None):
-        raise HongguoPluginError("弹幕接口 code=%s %s" % (data.get("code"), data.get("message") or ""))
-    payload_data = (data or {}).get("data") if isinstance(data, Mapping) else None
-    payload_data = payload_data if isinstance(payload_data, Mapping) else {}
-    items = []
-    for row in payload_data.get("data_list") or []:
-        if not isinstance(row, Mapping):
-            continue
-        comment = row.get("comment") or {}
-        common = (comment.get("common") or {}) if isinstance(comment, Mapping) else {}
-        text = str(((common.get("content") or {}).get("text")) or "").strip()
-        if not text:
-            continue
-        expand = (comment.get("expand") or {}) if isinstance(comment, Mapping) else {}
-        offset = expand.get("offset_time")
-        if offset is None:
-            offset = expand.get("offset")
+    now_ms = int(time.time() * 1000)
+    ident = _v5_register_identity()
+    values = dict(_V5_PRELOAD_DEVICE)
+    values.update({"iid": ident.get("iid", ""), "device_id": ident.get("device_id", "")})
+    if ident.get("cdid"):
+        values["cdid"] = ident["cdid"]
+    last_error = None
+    for host in _DM_HOSTS:
         try:
-            offset_ms = int(offset or 0)
-        except (TypeError, ValueError):
-            offset_ms = 0
-        stat = (comment.get("stat") or {}) if isinstance(comment, Mapping) else {}
-        items.append({
-            "text": text,
-            "ms": max(0, offset_ms),
-            "like": _int(stat.get("digg_count")),
-            "role": _int(expand.get("playlet_role_type")),
-        })
-    info = payload_data.get("common_list_info") or {}
-    extra = payload_data.get("extra") or {}
-    return items, info if isinstance(info, Mapping) else {}, extra if isinstance(extra, Mapping) else {}
+            base = "https://%s/novel/commentapi/comment/list/%s/v1/" % (host, vid)
+            url, sign_headers = _v5_sign_playback_v5(base, values, body, now_ms)
+            headers = {
+                "User-Agent": _V5_VM_UA,
+                "Accept": "application/json; charset=utf-8,application/x-protobuf",
+                "x-ss-req-ticket": str(now_ms),
+            }
+            headers.update(sign_headers)
+            with _DM_POST_LOCK:
+                _gap = _DM_MIN_GAP - (time.time() - _DM_POST_LAST[0])
+                if _gap > 0:
+                    time.sleep(_gap)
+                _DM_POST_LAST[0] = time.time()
+            response = _gpost(url, data=body, headers=headers, timeout=20)
+            data = _json_response(response)
+            if isinstance(data, Mapping):
+                code = data.get("code", data.get("Code"))
+                if code not in (0, None):
+                    raise HongguoPluginError(
+                        "弹幕接口 code=%s %s"
+                        % (code, data.get("message") or data.get("Message") or ""))
+            payload_data = (data or {}).get("data") if isinstance(data, Mapping) else None
+            payload_data = payload_data if isinstance(payload_data, Mapping) else {}
+            items = []
+            for row in payload_data.get("data_list") or []:
+                if not isinstance(row, Mapping):
+                    continue
+                comment = row.get("comment") or {}
+                common = (comment.get("common") or {}) if isinstance(comment, Mapping) else {}
+                text = str(((common.get("content") or {}).get("text")) or "").strip()
+                if not text:
+                    continue
+                expand = (comment.get("expand") or {}) if isinstance(comment, Mapping) else {}
+                offset = expand.get("offset_time")
+                if offset is None:
+                    offset = expand.get("offset")
+                try:
+                    offset_ms = int(offset or 0)
+                except (TypeError, ValueError):
+                    offset_ms = 0
+                stat = (comment.get("stat") or {}) if isinstance(comment, Mapping) else {}
+                items.append({
+                    "text": text,
+                    "ms": max(0, offset_ms),
+                    "like": _int(stat.get("digg_count")),
+                    "role": _int(expand.get("playlet_role_type")),
+                })
+            info = payload_data.get("common_list_info") or {}
+            extra = payload_data.get("extra") or {}
+            return (items,
+                    info if isinstance(info, Mapping) else {},
+                    extra if isinstance(extra, Mapping) else {})
+        except Exception as exc:
+            last_error = exc
+            continue
+    if last_error is not None:
+        raise last_error
+    return [], {}, {}
 
 
 def _dm_fetch(vid: str, series_id: str, device_id: str, install_id: str = "") -> list:
@@ -13770,7 +13797,7 @@ def _dm_set_state(vid: str, items: list, error: str = "") -> None:
 
 
 def _dm_get(vid: str, series_id: str = "", device_id: str = "", install_id: str = "",
-            wait: float = 0) -> dict:
+            wait: float = 0, force: bool = False) -> dict:
     """拿一集弹幕（带缓存 + 后台去重）。wait 秒内没取完就先返回当前状态。"""
     vid = str(vid or "")
     if not vid:
@@ -13781,10 +13808,11 @@ def _dm_get(vid: str, series_id: str = "", device_id: str = "", install_id: str 
         return {"items": [], "error": "no sid"}
     with _DM_LOCKS:
         state = dict(_DM_CACHE.get(vid) or {})
-        if state and (time.time() - float(state.get("t") or 0)) < _DM_TTL:
+        _ttl = _DM_TTL if (state.get("items") and not state.get("error")) else 45.0
+        if state and (time.time() - float(state.get("t") or 0)) < _ttl:
             return state
         event = _DM_EVENTS.get(vid)
-        need_spawn = event is None or event.is_set()
+        need_spawn = force or event is None or event.is_set()
         if need_spawn:
             event = threading.Event()
             _DM_EVENTS[vid] = event
@@ -13795,6 +13823,16 @@ def _dm_get(vid: str, series_id: str = "", device_id: str = "", install_id: str 
                 items = _dm_fetch(vid, series_id, device_id, install_id)
                 if not items:
                     err = _DM_LAST_ERR or "empty"
+                if not items and ("103001" in str(err) or "限流" in str(err)):
+                    try:
+                        time.sleep(_DM_RETRY_DELAY)
+                    except Exception:
+                        pass
+                    items = _dm_fetch(vid, series_id, device_id, install_id)
+                    if items:
+                        err = ""
+                    else:
+                        err = _DM_LAST_ERR or "empty"
             except Exception as exc:
                 items, err = [], str(exc)
             _dm_set_state(vid, items, err)

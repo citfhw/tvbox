@@ -169,6 +169,9 @@ class Spider(BaseSpider):
         self._last_resolve_err = ""
         self._lines_cache = {}
         self._lines_cache_ts = {}   # token -> 最近一次 GET resolve 的时间（45s 内复用线路/票据，省 3s 起播）
+        # 2026-12-26：对齐 MyDouyin 内置懂片帝插件 v0.1.7，支持服务端轮换 HMAC 密钥后自动从前端 bundle 自愈
+        self._sign_key = self.SIGN_KEY
+        self._sign_key_lock = threading.Lock()
 
     def init(self, extend=""):
         try:
@@ -292,10 +295,16 @@ class Spider(BaseSpider):
         ts = str(int(time.time() * 1000))
         nonce = os.urandom(16).hex()
         msg = "{}\n{}{}\n{}\n{}".format(method, path, search, ts, nonce)
-        sign = hmac.new(self.SIGN_KEY.encode(), msg.encode(), hashlib.sha256).hexdigest()
+        sign = hmac.new(self._sign_key.encode(), msg.encode(), hashlib.sha256).hexdigest()
+        try:
+            from urllib.parse import urlparse
+            site_host = urlparse(self.host).netloc
+        except Exception:
+            site_host = ""
         return {
             "User-Agent": self.ua,
             "Accept": "application/json",
+            "X-AI-Movie-Site-Host": site_host,
             "x-ai-movie-client-name": "movie-search-frontend",
             "x-ai-movie-client-version": "1.0.0",
             "x-ai-movie-build-version": "dongpiandi-v2026.12.14.3-episode-fullscreen-fb7a7813c5dd-web",
@@ -304,6 +313,83 @@ class Spider(BaseSpider):
             "x-ai-movie-nonce": nonce,
             "x-ai-movie-signature": sign,
         }
+
+    @staticmethod
+    def _is_invalid_sign(body):
+        return "invalid_request_signature" in str(body or "")
+
+    @classmethod
+    def _extract_sign_key(cls, js):
+        """从前端 runtime bundle 提取 64~68 位 hmac 密钥（对齐 MyDouyin 内置插件）"""
+        import re
+        def _ok(s):
+            return bool(s) and len(set(s)) > 1
+        idx = js.find("x-ai-movie-signature")
+        if idx >= 0:
+            m = re.search(r'["\']([0-9a-f]{64,68})["\']',
+                          js[max(0, idx - 512):idx + 1024])
+            if m and _ok(m.group(1)):
+                return m.group(1)
+        for m in re.finditer(r'["\']([0-9a-f]{64,68})["\']', js):
+            if _ok(m.group(1)):
+                return m.group(1)
+        return ""
+
+    def _refresh_sign_key(self, failed_key):
+        """401 invalid_request_signature 时刷新密钥并重试一次；不成功则保持原密钥"""
+        with self._sign_key_lock:
+            if self._sign_key != failed_key:
+                return True
+            try:
+                from urllib.parse import urljoin
+                import re
+                r = self.session.get(self.host + "/", headers={"User-Agent": self.ua},
+                                     timeout=12, verify=False)
+                if r.status_code != 200:
+                    return False
+                html = r.text
+                refs = []
+                for pat in (r'(?:src|href)=["\']([^"\']*movie-card-runtime-[^"\']*\.js[^"\']*)["\']',
+                            r'(?:src|href)=["\']([^"\']*assets/[^"\']+\.js[^"\']*)["\']'):
+                    for m in re.finditer(pat, html, re.I):
+                        u = urljoin(self.host + "/", m.group(1))
+                        if u not in refs:
+                            refs.append(u)
+                for u in refs[:6]:
+                    try:
+                        jr = self.session.get(u, headers={"User-Agent": self.ua},
+                                              timeout=12, verify=False)
+                        if jr.status_code != 200:
+                            continue
+                        key = self._extract_sign_key(jr.text)
+                        if key and key != failed_key:
+                            self._sign_key = key
+                            print("懂片帝 sign key rotated ok")
+                            return True
+                    except Exception:
+                        continue
+            except Exception as e:
+                print("懂片帝 refresh sign key error: {}".format(e))
+        return False
+
+    def _note_http_429(self, resp):
+        """HTTP 429 且响应非 JSON 时也能记冷却（避免连续打接口）"""
+        ms = 0
+        try:
+            d = json.loads(resp.text)
+            if isinstance(d, dict):
+                err = d.get("error") if isinstance(d.get("error"), dict) else d
+                ms = err.get("retry_after_ms") or 0
+        except Exception:
+            pass
+        if not ms:
+            try:
+                ra = resp.headers.get("Retry-After") or ""
+                if ra.isdigit():
+                    ms = int(ra) * 1000
+            except Exception:
+                pass
+        self._note_rate_limit({"retry_after_ms": ms})
 
     def _note_rate_limit(self, err):
         """接口 429 记短冷却，冷却期内不反复重试（避免把限流打成更久）。"""
@@ -319,18 +405,27 @@ class Spider(BaseSpider):
                                        time.time() + wait)
 
     def _get(self, path, search=""):
-        try:
-            resp = self.session.get(self.host + path + search,
-                                    headers=self._headers("GET", path, search),
-                                    timeout=15, verify=False)
-            d = json.loads(resp.text)
-            if isinstance(d, dict) and isinstance(d.get("error"), dict) \
-                    and d["error"].get("statusCode") == 429:
-                self._note_rate_limit(d["error"])
-            return d
-        except Exception as e:
-            print("懂片帝 _get error {}: {}".format(path, e))
-            return {}
+        url = self.host + path + search
+        for attempt in range(2):
+            try:
+                used_key = self._sign_key
+                resp = self.session.get(url, headers=self._headers("GET", path, search),
+                                        timeout=15, verify=False)
+                if resp.status_code == 401 and self._is_invalid_sign(resp.text):
+                    if attempt == 0 and self._refresh_sign_key(used_key):
+                        continue
+                    return {}
+                if resp.status_code == 429:
+                    self._note_http_429(resp)
+                d = json.loads(resp.text)
+                if isinstance(d, dict) and isinstance(d.get("error"), dict) \
+                        and (d["error"].get("statusCode") == 429 or d["error"].get("status") == 429):
+                    self._note_rate_limit(d["error"])
+                return d
+            except Exception as e:
+                print("懂片帝 _get error {}: {}".format(path, e))
+                return {}
+        return {}
 
     def _get_retry(self, path, search, tries=3):
         """#200：站点对高频请求会临时熔断（200 但 cards/source_statuses 全部 failed）。
@@ -356,24 +451,34 @@ class Spider(BaseSpider):
         return last
 
     def _post(self, path, search, body):
-        try:
-            headers = self._headers("POST", path, search)
-            headers["Content-Type"] = "application/json"
-            resp = self.session.post(self.host + path + search, headers=headers,
-                                     json=body, timeout=15, verify=False)
+        url = self.host + path + search
+        for attempt in range(2):
             try:
-                d = json.loads(resp.text)
-            except Exception:
-                print("懂片帝 _post 非JSON {}: status={} body={}".format(
-                    path, resp.status_code, resp.text[:120]))
+                used_key = self._sign_key
+                headers = self._headers("POST", path, search)
+                headers["Content-Type"] = "application/json"
+                resp = self.session.post(url, headers=headers,
+                                         json=body, timeout=15, verify=False)
+                if resp.status_code == 401 and self._is_invalid_sign(resp.text):
+                    if attempt == 0 and self._refresh_sign_key(used_key):
+                        continue
+                    return {}
+                if resp.status_code == 429:
+                    self._note_http_429(resp)
+                try:
+                    d = json.loads(resp.text)
+                except Exception:
+                    print("懂片帝 _post 非JSON {}: status={} body={}".format(
+                        path, resp.status_code, resp.text[:120]))
+                    return {}
+                if isinstance(d, dict) and isinstance(d.get("error"), dict) \
+                        and (d["error"].get("statusCode") == 429 or d["error"].get("status") == 429):
+                    self._note_rate_limit(d["error"])
+                return d
+            except Exception as e:
+                print("懂片帝 _post error {}: {}".format(path, e))
                 return {}
-            if isinstance(d, dict) and isinstance(d.get("error"), dict) \
-                    and d["error"].get("statusCode") == 429:
-                self._note_rate_limit(d["error"])
-            return d
-        except Exception as e:
-            print("懂片帝 _post error {}: {}".format(path, e))
-            return {}
+        return {}
 
     def _resolve_line(self, ticket, retried=False):
         """resolve-line 二次解析，遇登录要求时自动登录重试一次"""
