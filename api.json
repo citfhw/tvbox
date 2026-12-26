@@ -1,5 +1,5 @@
 {
-  "sites_count": 38,
+  "sites_count": 37,
   "wallpaper": "./wallpaper.jpg",
   "logo": "./img/logo.gif",
   "homeLogo": "./img/logo.gif",
@@ -374,17 +374,6 @@
       "api": "./py/[高清]瓜子.py",
       "ext": {},
       "timeout": 25
-    },
-    {
-      "key": "[高清]嘀嗒影视_py",
-      "name": "[高清]嘀嗒影视",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]嘀嗒影视.py",
-      "ext": {},
-      "timeout": 15
     },
     {
       "key": "[标清]人人视频_py",
