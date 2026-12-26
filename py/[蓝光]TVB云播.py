@@ -18,6 +18,9 @@
 import sys
 import re
 import json
+import os
+import tempfile
+import threading
 import time
 import base64
 import hashlib
@@ -54,6 +57,8 @@ except Exception:
                 _hd.update(headers)
             if isinstance(data, (dict, list, tuple)):
                 data = _up.urlencode(data).encode('utf-8')
+            elif isinstance(data, str):
+                data = data.encode('utf-8')
             _req = _ur.Request(url, data=data if data is not None else None,
                                headers=_hd, method=method)
             try:
@@ -324,7 +329,7 @@ class Spider(Spider):
                     pass
             return json.loads(raw.decode("utf-8", "replace"))
 
-    def _post_raw(self, endpoint, data=None, signed=True, retry=2):
+    def _post_raw(self, endpoint, data=None, signed=True, retry=2, timeout=15):
         """统一请求：节流 + 退避重试。
 
         ★ 必须重试：本站按 IP 限流，偶发一次 RST 很常见，直接放弃就会「首页无数据」。
@@ -334,9 +339,11 @@ class Spider(Spider):
         for i in range(retry + 1):
             _throttle()
             try:
+                if isinstance(data, str):
+                    data = data.encode('utf-8')
                 headers = (self._add_sign_headers(self.header.copy()) if signed
                            else self.header.copy())
-                resp = self.post(url, headers=headers, data=data or {}, timeout=15)
+                resp = self.post(url, headers=headers, data=data or {}, timeout=timeout)
                 if resp.status_code != 200:
                     last = 'HTTP %s' % resp.status_code
                 else:
@@ -355,8 +362,8 @@ class Spider(Spider):
         print(f"TVB请求失败 [{endpoint}]: {last}")
         return None
 
-    def _post(self, endpoint, data=None):
-        return self._post_raw(endpoint, data, signed=True)
+    def _post(self, endpoint, data=None, retry=2, timeout=15):
+        return self._post_raw(endpoint, data, signed=True, retry=retry, timeout=timeout)
 
     def _post_no_sign(self, endpoint, data=None, retry=3):
         return self._post_raw(endpoint, data, signed=False, retry=retry)
@@ -640,7 +647,7 @@ class Spider(Spider):
             # 2) 自带解析器 vodParse
             if parse_api and url:
                 body = f"parse_api={quote(parse_api)}&url={quote(self.encrypt(url))}&player_parse_type={parse_type}&token={token}&scene=0"
-                resp = self._post("vodParse", body)
+                resp = self._post("vodParse", body, retry=0, timeout=8)   # 播放路径不再 3×15s 重试
                 if resp:
                     parsejson = resp
                     play = parsejson.get("url")
@@ -656,7 +663,7 @@ class Spider(Spider):
             # 3) url 为空, 用 vodParse 换地址
             if vod_id and not url:
                 body = f"vod_id={vod_id}&player_source_id={player_source_id}&episode_index={episode_index}&scene=0"
-                resp = self._post("vodParse", body)
+                resp = self._post("vodParse", body, retry=0, timeout=8)   # 播放路径不再 3×15s 重试
                 if not resp:
                     return {"parse": 1, "url": "", "header": h}
                 trial = resp.get("trial")
@@ -1098,6 +1105,120 @@ def _lq_sort(sp, frms, urls):
     order = sorted(range(n), key=lambda i: (keys[i], i))
     return [frms[i] for i in order], [urls[i] for i in order]
 
+# ----------------------------------------------------------------------------
+# 2026-12-26 详情提速重构（对齐指南 #251/#255）：详情同步路径零网络探测
+# 旧版 _lq_apply → _lq_sort 在详情返回前同步并发探测 6 条线路（总预算 3.5~4.5s），
+# 把详情从接口本身的 0.1~0.6s 拖到 4~8s。现改为：
+#   ① 立即按「磁盘持久化实测画质缓存（tempdir/tvb_lq_cache.json，按线路名，TTL 7 天）
+#      → 静态信誉档位（zijianm3u8/fym3u8=3840、bfzym3u8=1920、ksvideo/bytedance=1280，
+#      未知用名称档位/中性 1920）」排序，详情零等待；
+#   ② 只把未缓存且静态档位最高的前 3 条交给 daemon 后台线程探测（2s 预算），结果回写内存与磁盘。
+# ----------------------------------------------------------------------------
+_LQ_DISK_CACHE = os.path.join(tempfile.gettempdir(), 'tvb_lq_cache.json')
+_LQ_DISK_TTL = 7 * 86400
+_LQ_DISK_LOCK = threading.Lock()
+_LQ_BG_MIN = 3
+_LQ_BG_DL = 2.0
+_LQ_SRC_RANK = (
+    ('zijianm3u8', 3840), ('fym3u8', 3840), ('bfzym3u8', 1920),
+    ('ksvideo', 1280), ('bytedance', 1280),
+)
+
+
+def _lq_disk_load():
+    try:
+        with _LQ_DISK_LOCK:
+            now = time.time()
+            if os.path.exists(_LQ_DISK_CACHE):
+                d = json.load(open(_LQ_DISK_CACHE, encoding='utf-8'))
+                items = d.get('items') or {}
+                if isinstance(items, dict):
+                    return {k: v for k, v in items.items()
+                            if isinstance(v, dict) and now - float(v.get('ts') or 0) < _LQ_DISK_TTL}
+    except Exception:
+        pass
+    return {}
+
+
+_LQ_DISK = _lq_disk_load()
+
+
+def _lq_disk_get(name):
+    return _LQ_DISK.get(str(name or ''))
+
+
+def _lq_disk_put(name, info):
+    try:
+        with _LQ_DISK_LOCK:
+            _LQ_DISK[str(name or '')] = dict(info)
+            tmp = _LQ_DISK_CACHE + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'items': _LQ_DISK}, f)
+            os.replace(tmp, _LQ_DISK_CACHE)
+    except Exception:
+        pass
+
+
+def _lq_static_tier(name):
+    low = str(name or '').lower()
+    for src, tier in _LQ_SRC_RANK:
+        if src in low:
+            return tier
+    # 未知来源按名称档位兜底，无关键词取中性 1920，避免被压到末位
+    return _lq_name_tier(name, True) or 1920
+
+
+def _lq_static_key(name):
+    """越小越靠前：有实测缓存的线路优先，未缓存线路保持站点原始顺序。
+    不能拿线路名猜档位重排：实测名字带 4K/VIP 的死线或需外置解析的慢线会被
+    顶到首位，而站点原始顺序通常已把可用直链排在前面。未缓存统一给中性末位键，
+    sorted 稳定排序即可原样保留站点顺序；后台探测回写缓存后再按实测排序。"""
+    info = _lq_disk_get(name)
+    if info:
+        return _lq_key(name, info.get('w', 0), info.get('bw', 0),
+                       info.get('bps', 0), info.get('codec', ''), info.get('np', 0))
+    return (0, 99, 1, 0.0, 0.0)
+
+
+def _lq_bg_probe(sp, frms, urls):
+    """后台探测未缓存的高价值线路，不阻塞详情返回"""
+    try:
+        todo = []
+        for i, name in enumerate(frms):
+            if _lq_disk_get(name) is not None:
+                continue
+            play = (urls[i].split('#')[0].split('$')[-1]).strip()
+            if play:
+                todo.append((i, name, play))
+        todo.sort(key=lambda x: x[0])   # 按站点原始顺序探测，避免名称猜测把不可用线路顶到前面
+        todo = todo[:_LQ_BG_MIN]
+        if not todo:
+            return
+
+        def work():
+            dl = time.time() + _LQ_BG_DL
+            for _i, name, play in todo:
+                if time.time() > dl:
+                    break
+                try:
+                    p = sp.playerContent(name, play, [])
+                    if not isinstance(p, dict) or p.get('parse') != 0:
+                        continue
+                    u = p.get('url') or ''
+                    if not isinstance(u, str) or not u.startswith('http') or '127.0.0.1' in u:
+                        continue
+                    w, bw, bps, cd = _lq_probe(u, p.get('header'))
+                    info = {'w': w, 'bw': bw, 'bps': bps, 'codec': cd, 'np': 0, 'ts': time.time()}
+                    _lq_disk_put(name, info)
+                    _LQ_CACHE[(name, play)] = info
+                except Exception:
+                    continue
+
+        threading.Thread(target=work, daemon=True).start()
+    except Exception:
+        pass
+
+
 def _lq_apply(sp, result):
     if not isinstance(result, dict):
         return result
@@ -1114,9 +1235,12 @@ def _lq_apply(sp, result):
             urls = u.split('$$$')
             if len(frms) != len(urls):
                 continue
-            nf, nu = _lq_sort(sp, frms, urls)
+            order = sorted(range(len(frms)), key=lambda i: (_lq_static_key(frms[i]), i))
+            nf = [frms[i] for i in order]
+            nu = [urls[i] for i in order]
             v['vod_play_from'] = '$$$'.join(nf)
             v['vod_play_url'] = '$$$'.join(nu)
+            _lq_bg_probe(sp, nf, nu)
         except Exception:
             continue
     return result

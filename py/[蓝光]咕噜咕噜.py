@@ -1,4 +1,6 @@
 import os
+import tempfile
+import threading
 import time
 import json
 import base64
@@ -2025,6 +2027,123 @@ def _lq_sort(sp, frms, urls):
     order = sorted(range(n), key=lambda i: (keys[i], i))
     return [frms[i] for i in order], [urls[i] for i in order]
 
+# ----------------------------------------------------------------------------
+# 2026-12-26 详情提速重构（对齐指南 #251/#255）：详情同步路径零网络探测
+# 旧版 _lq_apply → _lq_sort 在详情返回前同步并发探测 6 条线路（总预算 3.5~4.5s），
+# 把详情从接口本身的 0.1~0.6s 拖到 4~8s。现改为：
+#   ① 立即按「磁盘持久化实测画质缓存（tempdir/gulu_lq_cache.json，按线路名，TTL 7 天）
+#      → 静态信誉档位（zijianm3u8/fym3u8=3840、bfzym3u8=1920、ksvideo/bytedance=1280，
+#      未知用名称档位/中性 1920）」排序，详情零等待；
+#   ② 只把未缓存且静态档位最高的前 3 条交给 daemon 后台线程探测（2s 预算），结果回写内存与磁盘。
+# ----------------------------------------------------------------------------
+_LQ_DISK_CACHE = os.path.join(tempfile.gettempdir(), 'gulu_lq_cache.json')
+_LQ_DISK_TTL = 7 * 86400
+_LQ_DISK_LOCK = threading.Lock()
+_LQ_BG_MIN = 3
+_LQ_BG_DL = 2.0
+_LQ_SRC_RANK = (
+    ('zijianm3u8', 3840), ('fym3u8', 3840), ('bfzym3u8', 1920),
+    ('ksvideo', 1280), ('bytedance', 1280),
+)
+
+
+def _lq_disk_load():
+    try:
+        with _LQ_DISK_LOCK:
+            now = time.time()
+            if os.path.exists(_LQ_DISK_CACHE):
+                d = json.load(open(_LQ_DISK_CACHE, encoding='utf-8'))
+                items = d.get('items') or {}
+                if isinstance(items, dict):
+                    return {k: v for k, v in items.items()
+                            if isinstance(v, dict) and now - float(v.get('ts') or 0) < _LQ_DISK_TTL}
+    except Exception:
+        pass
+    return {}
+
+
+_LQ_DISK = _lq_disk_load()
+
+
+def _lq_disk_get(name):
+    return _LQ_DISK.get(str(name or ''))
+
+
+def _lq_disk_put(name, info):
+    try:
+        with _LQ_DISK_LOCK:
+            _LQ_DISK[str(name or '')] = dict(info)
+            tmp = _LQ_DISK_CACHE + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'items': _LQ_DISK}, f)
+            os.replace(tmp, _LQ_DISK_CACHE)
+    except Exception:
+        pass
+
+
+def _lq_static_tier(name):
+    low = str(name or '').lower()
+    for src, tier in _LQ_SRC_RANK:
+        if src in low:
+            return tier
+    # 未知来源按名称档位兜底，无关键词取中性 1920，避免被压到末位
+    return _lq_name_tier(name, True) or 1920
+
+
+def _lq_static_key(name):
+    """越小越靠前：有实测缓存的线路优先；未缓存时仅「腾讯」官方线静态优先，其余保持原序。
+    实测本站只有「腾讯」免解析直链可播，其余线路(机房 IP 白名单/解析失败)虽名字带
+    4K/VIP 却全部秒失败；按名字排会把唯一可播线路顶到末尾。未缓存其余线路给中性
+    「无实测」末位键，sorted 稳定排序保留站点顺序；后台探测回写缓存后再按实测排序。"""
+    info = _lq_disk_get(name)
+    if info:
+        return _lq_key(name, info.get('w', 0), info.get('bw', 0),
+                       info.get('bps', 0), info.get('codec', ''),
+                       info.get('np', 0), info.get('dead', 0))
+    if '腾讯' in str(name or ''):
+        return (0, 0, 1, 0, 0.0, 0.0)
+    return (0, 0, 1, 99, 0.0, 0.0)
+
+
+def _lq_bg_probe(sp, frms, urls):
+    """后台探测未缓存的高价值线路，不阻塞详情返回"""
+    try:
+        todo = []
+        for i, name in enumerate(frms):
+            if _lq_disk_get(name) is not None:
+                continue
+            play = (urls[i].split('#')[0].split('$')[-1]).strip()
+            if play:
+                todo.append((i, name, play))
+        todo.sort(key=lambda x: x[0])   # 按站点原始顺序探测，避免名称猜测把不可用线路顶到前面
+        todo = todo[:_LQ_BG_MIN]
+        if not todo:
+            return
+
+        def work():
+            dl = time.time() + _LQ_BG_DL
+            for _i, name, play in todo:
+                if time.time() > dl:
+                    break
+                try:
+                    p = sp.playerContent(name, play, [])
+                    if not isinstance(p, dict) or p.get('parse') != 0:
+                        continue
+                    u = p.get('url') or ''
+                    if not isinstance(u, str) or not u.startswith('http') or '127.0.0.1' in u:
+                        continue
+                    w, bw, bps, cd = _lq_probe(u, p.get('header'))
+                    info = {'w': w, 'bw': bw, 'bps': bps, 'codec': cd, 'np': 0, 'dead': 0, 'ts': time.time()}
+                    _lq_disk_put(name, info)
+                    _LQ_CACHE[(name, play)] = info
+                except Exception:
+                    continue
+
+        threading.Thread(target=work, daemon=True).start()
+    except Exception:
+        pass
+
+
 def _lq_apply(sp, result):
     if not isinstance(result, dict):
         return result
@@ -2041,9 +2160,12 @@ def _lq_apply(sp, result):
             urls = u.split('$$$')
             if len(frms) != len(urls):
                 continue
-            nf, nu = _lq_sort(sp, frms, urls)
+            order = sorted(range(len(frms)), key=lambda i: (_lq_static_key(frms[i]), i))
+            nf = [frms[i] for i in order]
+            nu = [urls[i] for i in order]
             v['vod_play_from'] = '$$$'.join(nf)
             v['vod_play_url'] = '$$$'.join(nu)
+            _lq_bg_probe(sp, nf, nu)
         except Exception:
             continue
     return result
