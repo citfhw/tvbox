@@ -28,6 +28,7 @@ extend 支持：
 """
 
 import base64
+import hashlib
 import json
 import os
 import random
@@ -49,9 +50,10 @@ except Exception:
     class BaseSpider(object):
         pass
 
-DEFAULT_HOST = "https://juziappcc.hzhcbkj.cn"
+DEFAULT_HOST = "https://gdsaj.hzhcbkj.cn"
 
 HOST_FALLBACKS = [
+    "https://gdsaj.hzhcbkj.cn",
     "https://juziappcc.hzhcbkj.cn",
     "http://juziappcc.hzhcbkj.cn",
     "http://juziapp.hzhcbkj.cn",
@@ -93,14 +95,19 @@ def _is_token_path(path):
     return text.startswith(TOKEN_PREFIX)
 
 # APP 内置常量
-SAFE_CODE = "ZU1DSFFWNENKMDYXVUQRN0ZJDUC4PQ=="
-SAFE_SECRET = "OC1A06E197EF10CF3F6058CA7A803B5E"
-RSA_N = ("a9f44938c0895002dc059ee05196c162a30dadafee1439c88678d29b63b9cbef"
-         "87ad52a51be9fbe939238784511f69695fc14a4e075ef1dc910bdcda35f677e3"
-         "09e558ad83e3949720a2a5161ffb5f21f140416bedc4120194a6b3921c3c7770"
-         "a1cac5a679646290aaa406c551638a2a34fba3e2c8e6e99ba5b74538238a6b45")
-RSA_E = 65537
-VAPP = "3070"
+# 2026-12-26：juziappcc 已 502 下线 → 主域切回 gdsaj，并改走新版 APP(v3.0.2.6) 协议：
+# 先 /api/ex/v3/user/register|login 拿 token，再 /api/v5/find/app/zone 用 RSA1 换二级 RSA2 公钥，
+# 业务接口 publicParams 用 RSA2 签名 + AES(SAFE_KEY) 分段，请求体用 SAFE_CODE_APP 二次加密。
+SAFE_KEY = "OC1A06E197EF10CF3F6058CA7A803B5E"
+SAFE_CODE_APP = "SGNWTJHSK05SU3NBSLJQSELXREFRPT0="
+RSA1_N = ("abf12cd9863632fabb326b52b4f6df1dd8ae74a56168064814a8ca4a3a25bedc"
+          "811529de1e4ddbe0f5148e8d0f36932a4be91f419ec9ab4b557cb383d50f08d06"
+          "d4b588533cf0bd1f3d7aa98eeba43ea6d1ddafaf4f7f529590e6e3b2f4f474413"
+          "aec8a8bde67e0c87bd8dcdc2fb3042bbf919498fd1f2cb702688a2b648b783")
+RSA1_E = 65537
+APP_PKG = "com.exxammpea.a1"
+APP_VC = "3026"
+APP_VNAME = "3.0.2.6"
 
 ALNUM = string.ascii_letters + string.digits
 
@@ -207,19 +214,55 @@ def aes_b64(key, plain):
     return base64.b64encode(aes_ecb(key, plain.encode("utf-8"))).decode("ascii")
 
 
-def rsa_b64(data):
+def _rsa_pkcs1_b64(n, e, msg):
     """RSA PKCS#1 v1.5 加密，返回 base64，对应 host.rsaEncrypt(nHex, e, data)。"""
-    n = int(RSA_N, 16)
     k = (n.bit_length() + 7) // 8
-    msg = data.encode("utf-8")
+    msg = msg if isinstance(msg, bytes) else str(msg).encode("utf-8")
+    if len(msg) > k - 11:
+        raise ValueError("rsa msg too long")
     padding = bytearray()
-    while len(padding) < k - 3 - len(msg):
+    while len(padding) < k - len(msg) - 3:
         byte = os.urandom(1)[0]
         if byte:
             padding.append(byte)
     block = b"\x00\x02" + bytes(padding) + b"\x00" + msg
-    cipher = pow(int.from_bytes(block, "big"), RSA_E, n)
+    cipher = pow(int.from_bytes(block, "big"), e, n)
     return base64.b64encode(cipher.to_bytes(k, "big")).decode("ascii")
+
+
+def _der_read(buf, i):
+    tag = buf[i]
+    i += 1
+    ln = buf[i]
+    i += 1
+    if ln & 0x80:
+        n = ln & 0x7F
+        ln = int.from_bytes(buf[i:i + n], "big")
+        i += n
+    return tag, buf[i:i + ln], i + ln
+
+
+def _rsa_key_from_der(der_b64):
+    """解析 SubjectPublicKeyInfo / RSAPublicKey（X.509 DER base64）→ (n, e)。"""
+    der = base64.b64decode(der_b64)
+    tag, seq, _ = _der_read(der, 0)
+    if tag != 0x30:
+        raise ValueError("bad rsa key")
+    i = 0
+    _, _first, i = _der_read(seq, i)
+    if i >= len(seq):
+        raise ValueError("bad rsa key")
+    t2, second, _ = _der_read(seq, i)
+    if t2 == 0x03:
+        _, rs, _ = _der_read(second[1:], 0)
+    elif t2 == 0x30:
+        rs = second
+    else:
+        raise ValueError("bad rsa key")
+    j = 0
+    _, nb, j = _der_read(rs, j)
+    _, eb, _ = _der_read(rs, j)
+    return int.from_bytes(nb, "big"), int.from_bytes(eb, "big")
 
 
 # ====================================================================== protobuf
@@ -330,34 +373,47 @@ def _strip(text):
 
 # ====================================================================== 签名
 
-def _build_body(params, ts):
-    kv = "&".join("%s=%s" % (key, params[key]) for key in params)
-    r8 = _token(8)
-    fake = _token(20)
-    encrypted = aes_b64(SAFE_CODE, kv + str(ts))
-    merged = r8 + encrypted
-    return (_f_str(1, merged[:20]) + _f_str(2, merged[20:]) + _f_str(3, fake)
-            + _f_int(4, ts) + _f_str(5, r8))
+def _rnd_str(length):
+    """与 APP 对齐的随机串：length-1 位随机字母数字 + '='。"""
+    return "".join(random.sample(ALNUM, max(1, length - 1))) + "="
 
 
-def _public_params(ts, r16):
+def _secure_body(qs):
+    """新版请求体：AES(SAFE_CODE_APP, qs+ts) 分段封装 + ts/rnd 字段。"""
+    ts = int(time.time() * 1000)
+    rnd = _rnd_str(16)
+    b64 = aes_b64(SAFE_CODE_APP, str(qs) + str(ts))
+    return (_f_str(1, rnd + b64[:4]) + _f_str(2, b64[4:])
+            + _f_str(3, _rnd_str(20)) + _f_int(4, ts) + _f_str(5, rnd))
+
+
+def _zone_params(udid):
     params = {
-        "country": "CN", "vName": "3.0.7.0",
-        "cpuId": "Qualcomm%20Technologies%2C%20Inc%20MSM8998",
-        "young": 0, "facturer": "samsung", "pkg": "com.asjdhjhd.mgd.p3",
-        "uuid": "3342CF6E5B34747029419DBA6B159A35", "resolution": "720x1280",
-        "mac": "00%3Adb%3A1e%3A1b%3Aa8%3Ae8", "abid": "4365", "model": "SM-N9700",
-        "plat": "android", "udid": "3342CF6E5B34747029419DBA6B159A35", "dpi": "320",
-        "net": "1", "lang": "zh", "brand": "samsung", "density": "2.0",
-        "appName": "%E6%A9%98%E6%B1%81", "cpu": "x86_64", "chid": "10000",
-        "carrier": "%E7%A7%BB%E5%8A%A8", "v": "1", "tenantId": "",
-        "_vOsCode": "28", "vOs": "9", "vApp": VAPP, "device": "0",
-        "androidID": "f00b0e69983f85a9", "timestamp": ts, "random_str": r16,
+        "plat": "tv", "vOs": "16", "_vOsCode": "36", "vApp": APP_VC,
+        "vName": APP_VNAME, "pkg": APP_PKG,
+        "appName": "%E6%A9%98%E6%B1%81",
+        "udid": udid, "uuid": udid, "chid": "10000",
+        "androidID": udid, "net": "1", "young": 0, "tenantId": "*",
+        "v": 1, "device": 0, "lang": "zh", "country": "CN",
+        "cpu": "arm64-v8a",
     }
-    params["sig"] = rsa_b64(str(ts) + r16 + VAPP)
-    sig_aes = aes_b64(SAFE_SECRET, str(ts) + r16)
-    params["sig2"] = sig_aes[:8]
-    params["sig3"] = sig_aes[8:]
+    return json.dumps(params, ensure_ascii=False, separators=(",", ":"))
+
+
+def _app_params(udid, ts, rnd, sig, ao):
+    params = {
+        "country": "CN", "vName": APP_VNAME, "cpuId": "", "young": 0,
+        "facturer": "OnePlus", "pkg": APP_PKG, "uuid": udid,
+        "resolution": "1080x2256", "mac": "02%3A00%3A00%3A00%3A00",
+        "sig": sig, "abid": "7470", "model": "PJX110", "plat": "tv",
+        "udid": udid, "dpi": "480", "net": "1", "lang": "zh",
+        "random_str": rnd, "brand": "OnePlus", "timestamp": ts,
+        "density": "3.0", "appName": "%E6%A9%98%E6%B1%81",
+        "cpu": "arm64-v8a", "chid": "10000", "carrier": "%E8%81%94%E9%80%9A",
+        "sig2": ao[:8], "v": 1, "sig3": ao[8:], "tenantId": "*",
+        "_vOsCode": "36", "vOs": "16", "vApp": APP_VC, "device": 0,
+        "androidID": udid,
+    }
     return json.dumps(params, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -368,6 +424,12 @@ class Spider(BaseSpider):
         self._session = None
         self._blocked_until = 0.0     # EdgeOne 拦截冷却截止时间
         self._line_cache = {}         # vid -> {"order": [source...], "map": {source: [path...]}}
+        self._token_val = ""          # 新版协议登录 token
+        self._rsa1 = (int(RSA1_N, 16), RSA1_E)
+        self._rsa2 = None             # /api/v5/find/app/zone 下发的二级 RSA 公钥
+        self._auth_host = ""
+        self._auth_tried = 0.0
+        self._udid = hashlib.md5(("%s%s" % (time.time(), os.getpid())).encode()).hexdigest()[:16].upper()
         if requests is not None:
             try:
                 s = requests.Session()
@@ -392,6 +454,9 @@ class Spider(BaseSpider):
                     self.host = _t(cfg.get("host")).rstrip("/")
             except Exception:
                 pass
+        if getattr(self, "_auth_host", "") != getattr(self, "host", ""):
+            self._rsa2 = None
+            self._token_val = ""
         return None
 
     def isVideoFormat(self, url):
@@ -420,24 +485,110 @@ class Spider(BaseSpider):
                 self._ssl_ctx = ssl._create_unverified_context()
         return self._ssl_ctx
 
-    def _post(self, base, path, params, body, timeout=12):
+    # ---------------- gdsaj 新版协议握手（2026-12-26） ----------------
+    def _http_raw(self, url, data=None, headers=None, timeout=15):
+        req = urllib.request.Request(url, data=data, headers=headers or {},
+                                     method="POST" if data is not None else "GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=self._ctx()) as resp:
+                return resp.getcode(), resp.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                return exc.code, exc.read()
+            except Exception:
+                return exc.code, b""
+        except Exception:
+            return 0, b""
+
+    def _login(self, base):
+        body = json.dumps({
+            "username": "tv_%s" % self._udid[:10].lower(),
+            "password": hashlib.md5(("tv" + self._udid).encode()).hexdigest(),
+            "udid": self._udid,
+        }).encode("utf-8")
+        h = {"User-Agent": "okhttp/3.12.1", "Content-Type": "application/json"}
+        self._http_raw(base + "/api/ex/v3/user/register", body, h)
+        code, data = self._http_raw(base + "/api/ex/v3/user/login", body, h)
+        if code == 200 and data:
+            try:
+                d = json.loads(data.decode("utf-8", "replace")).get("data") or {}
+                self._token_val = _t(d.get("token") or (d.get("user") or {}).get("token") or "")
+            except Exception:
+                self._token_val = ""
+
+    def _zone(self, base):
         ts = int(time.time() * 1000)
-        r16 = _token(16)
-        query = urllib.parse.urlencode(params)
-        url = base + path + "?" + query
-        headers = {
-            "publicParams": _public_params(ts, r16),
-            "Content-Type": "application/x-protobuf",
-            "Accept": "application/x-protobuf",
-            "User-Agent": "okhttp/3.12.1",
-        }
+        rnd = _rnd_str(16)
+        sign = _rsa_pkcs1_b64(self._rsa1[0], self._rsa1[1], (str(ts) + rnd).encode("utf-8"))
+        body = (_f_int(1, ts) + _f_str(2, sign) + _f_str(3, rnd)
+                + _f_str(4, rnd) + _f_str(5, rnd))
+        h = {"User-Agent": "okhttp/3.12.1", "Content-Type": "application/x-protobuf",
+             "Accept": "application/x-protobuf", "Cache-Control": "no-cache",
+             "publicParams": _zone_params(self._udid)}
+        code, data = self._http_raw(base + "/api/v5/find/app/zone", body, h)
+        if code != 200 or not data:
+            raise ValueError("zone http %s" % code)
+        top = pb_fields(data)
+        der = ""
+        for seg in (top.get(3) or []):
+            if not isinstance(seg, (bytes, bytearray)):
+                continue
+            inner = pb_fields(bytes(seg))
+            der = "".join(_str(inner, no) for no in (1, 2, 4, 5))
+            break
+        if not der:
+            raise ValueError("zone no secondary key")
+        self._rsa2 = _rsa_key_from_der(der)
+
+    def _auth_ready(self):
+        return self._rsa2 is not None and self._auth_host == self.host
+
+    def _auth_ensure(self):
+        if self._auth_ready():
+            return True
+        now = time.time()
+        if self._auth_tried and now - self._auth_tried < 60:
+            return False
+        self._auth_tried = now
+        base = self.host.rstrip("/")
+        for _ in range(3):
+            try:
+                self._login(base)
+                self._zone(base)
+                if self._rsa2 is not None:
+                    self._auth_host = self.host
+                    return True
+            except Exception:
+                pass
+            time.sleep(1.5)
+        return False
+
+    def _app_headers(self):
+        ts = int(time.time() * 1000)
+        rnd = _rnd_str(16)
+        sig = _rsa_pkcs1_b64(self._rsa2[0], self._rsa2[1],
+                             (str(ts) + rnd + APP_VC).encode("utf-8"))
+        ao = aes_b64(SAFE_KEY, str(ts) + rnd)
+        h = {"User-Agent": "okhttp/3.12.1", "Accept": "application/json",
+             "Cache-Control": "no-cache",
+             "publicParams": _app_params(self._udid, ts, rnd, sig, ao)}
+        if self._token_val:
+            h["token"] = self._token_val
+        return h
+
+    def _post(self, base, path, qs, body, timeout=12):
+        headers = self._app_headers()
+        headers["Content-Type"] = "application/x-protobuf"
+        headers["Accept"] = "application/x-protobuf"
+        url = base.rstrip("/") + path
         if self._session is not None:
             try:
                 resp = self._session.post(url, data=body, headers=headers, timeout=timeout)
                 return resp.status_code, resp.content
             except Exception:
                 try:
-                    resp = self._session.post(url, data=body, headers=headers, timeout=timeout, verify=False)
+                    resp = self._session.post(url, data=body, headers=headers,
+                                              timeout=timeout, verify=False)
                     return resp.status_code, resp.content
                 except Exception:
                     return 0, b""
@@ -461,13 +612,19 @@ class Spider(BaseSpider):
                 return 0, b""
 
     def _call(self, path, params, raw_params=None, deadline=None):
-        """params 同时进 body 与 query；raw_params 只用于 query（如 playUrl 编码差异）。"""
-        ts = int(time.time() * 1000)
-        body = _build_body(params, ts)
-        query_params = raw_params if raw_params is not None else params
+        """新版协议：参数拼 query 串整体进加密请求体（不放 URL），先握手再发。"""
+        if raw_params is not None:
+            if isinstance(raw_params, str):
+                qs = raw_params
+            else:
+                qs = "&".join("%s=%s" % (key, raw_params[key]) for key in raw_params)
+        else:
+            qs = "&".join("%s=%s" % (key, params[key]) for key in params)
+        if not self._auth_ensure():
+            return b""
+        body = _secure_body(qs)
         hosts = [self.host] + [one for one in HOST_FALLBACKS if one != self.host]
-        # 冷却期内：只打主域、超时压短。被 EdgeOne 拦的时候换 host 只会放大触发，
-        # 而且详情页不能被 4 个坏域名拖十几秒。
+        # 冷却期内：只打主域、超时压短。被 EdgeOne 拦的时候换 host 只会放大触发。
         cooling = self._blocked_until > time.time()
         if cooling:
             hosts = hosts[:1]
@@ -478,17 +635,16 @@ class Spider(BaseSpider):
                 if rem <= 0.2:
                     break
                 timeout = min(timeout, max(1.5, rem))
-            code, payload = self._post(base, path, query_params, body, timeout=timeout)
+            code, payload = self._post(base, path, qs, body, timeout=timeout)
             if code == 200 and payload:
                 self.host = base
                 self._blocked_until = 0.0
                 return payload
             if _is_block_page(code, payload):
-                # 命中拦截：同一 host 退避一次，成了就继续，别换 host 连打
                 self._blocked_until = time.time() + BLOCK_COOLDOWN
                 time.sleep(BLOCK_RETRY_DELAY)
                 tl = min(timeout, 6.0)
-                code, payload = self._post(base, path, query_params, body, timeout=tl)
+                code, payload = self._post(base, path, qs, body, timeout=tl)
                 if code == 200 and payload and not _is_block_page(code, payload):
                     self._blocked_until = 0.0
                     self.host = base

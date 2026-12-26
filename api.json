@@ -41,6 +41,17 @@
       "timeout": 15
     },
     {
+      "key": "[蓝光]橘汁视频_py",
+      "name": "[蓝光]橘汁视频",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[蓝光]橘汁视频.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
       "key": "[蓝光]4K-AV_py",
       "name": "[蓝光]4K-AV",
       "type": 3,
@@ -107,13 +118,13 @@
       "timeout": 20
     },
     {
-      "key": "[蓝光]橘汁视频_py",
-      "name": "[蓝光]橘汁视频",
+      "key": "[高清]热播_py",
+      "name": "[高清]热播",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[蓝光]橘汁视频.py",
+      "api": "./py/[高清]热播.py",
       "ext": {},
       "timeout": 15
     },
@@ -372,17 +383,6 @@
       "quickSearch": 1,
       "filterable": 1,
       "api": "./py/[高清]嘀嗒影视.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]热播_py",
-      "name": "[高清]热播",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]热播.py",
       "ext": {},
       "timeout": 15
     },

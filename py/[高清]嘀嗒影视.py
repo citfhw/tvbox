@@ -251,7 +251,18 @@ class Spider(BaseSpider):
             vods = []
         return {'list':vods, 'page':int(pg or 1), 'pagecount':999999 if vods else int(pg or 1), 'limit':len(vods), 'total':999999 if vods else 0}
 
+    def isAppLanding(self, txt):
+        # 站点已改版为「嘀嗒影视-追剧神器」APP 下载落地页(2026-12): 所有旧网页路由均返回同一落地页, 无 myui-vodlist
+        return bool(txt) and ('追剧神器' in txt or 'rebozj' in txt) and 'myui-vodlist' not in txt
+
+    def warnAppOnly(self):
+        if not getattr(self, '_app_only_warned', False):
+            self._app_only_warned = True
+            self.log('站点已改为APP下载落地页(追剧神器)，网页采集源失效')
+
     def parseList(self, txt):
+        if self.isAppLanding(txt):
+            self.warnAppOnly(); return []
         vods, seen = [], set()
         blocks = re.findall(r'(<a\b(?=[^>]*class=["\'][^"\']*myui-vodlist__thumb[^"\']*["\'])(?=[^>]*href=["\'][^"\']*/detail/\d+\.html["\'])[\s\S]*?</a>)', txt or '', re.I)
         if not blocks:
@@ -278,6 +289,8 @@ class Spider(BaseSpider):
     def detailContent(self, ids):
         url = ids[0]
         txt = self.getHtml(url, self.host + '/')
+        if self.isAppLanding(txt):
+            self.warnAppOnly(); return {'list': []}
         mt = re.search(r'<h1[^>]*class=["\'][^"\']*title[^"\']*["\'][^>]*>([\s\S]*?)</h1>', txt, re.I) or re.search(r'<title>(.*?)\s*-\s*嘀嗒影视', txt, re.S)
         title = self.clean(mt.group(1)) if mt else ''
         pic_block = re.search(r'<a[^>]*class=["\'][^"\']*myui-vodlist__thumb[^"\']*picture[^"\']*["\'][\s\S]*?</a>', txt, re.I)
