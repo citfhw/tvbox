@@ -20,6 +20,9 @@
 #   4) 海报：img.bwcgee.cn 有防盗链（无 Referer 403），且原图 0.5~1.3MB；
 #      加本地图片代理（127.0.0.1 随机端口）补 Referer 并走 CDN 缩略图
 #      `?imageMogr2/thumbnail/400x/strip/quality/70/format/webp`（~36KB），带内存 LRU。
+#   5) 去除「即将上线」：排序筛选删掉 season_new、榜单筛选删掉「期待榜·全部」、
+#      首页「排行榜」跳过 期待榜 分组，列表/搜索过滤未开播条目（年份大于今年或属期待榜），
+#      避免出现点进去无正片的 "即将上线" 海报。
 import sys
 import re
 import json
@@ -417,8 +420,9 @@ def _img_wrap(url):
 # 站点筛选表（2026-12-26 对照 https://mh.yichengwlkj.com/pc/sort 与
 # /m-station/drama/get_drama_filter 实测校准；只保留后端真正生效的取值）
 # ============================================================================
+# 「即将上线」(season_new) 全是未开播剧（无正片集），2026-12-26 按用户要求下线
 F_SORT = [('最热', 'hot'), ('最新', 'new'), ('好评', 'score'),
-          ('讨论最多', 'discuss'), ('即将上线', 'season_new')]
+          ('讨论最多', 'discuss')]
 F_AREA = [('全部', ''), ('美国', '美国'), ('英国', '英国'), ('韩国', '韩国'),
           ('日本', '日本'), ('泰国', '泰国'), ('中国大陆', '中国大陆'),
           ('中国香港', '中国香港'), ('中国台湾', '中国台湾'), ('其他', '其他')]
@@ -451,10 +455,11 @@ LABEL_BY_TYPE = {
 }
 F_DRAMA = [('全部', ''), ('电视剧', 'TV'), ('电影', 'MOVIE'), ('短剧', 'PLAYLET'),
            ('动漫', 'COMIC'), ('综艺', 'VARIETY'), ('纪录片', 'DOCUMENTARY')]
+# 「期待榜·全部」(topId=254) 即即将上线榜，2026-12-26 按用户要求下线
 F_TOP = [('热播榜·全部', '9'), ('热播榜·电影', '13'), ('热播榜·美剧', '16'),
          ('热播榜·韩剧', '12'), ('热播榜·日剧', '11'), ('热播榜·英剧', '15'),
          ('热播榜·泰剧', '14'), ('热搜榜·全部', '156'), ('飙升榜·全部', '213'),
-         ('期待榜·全部', '254'), ('经典榜·全部', '278')]
+         ('经典榜·全部', '278')]
 
 _CONN_LOCK = threading.Lock()
 
@@ -720,27 +725,74 @@ class Spider(BaseSpider):
         return c
 
     @classmethod
-    def _sections(cls, data):
+    def _is_upcoming_group(cls, it):
+        """首页排行榜内的「期待榜」分组（即将上线，全部无正片集）"""
+        if not isinstance(it, dict):
+            return False
+        if cls._str(it.get('seriesName')) == '期待榜':
+            return True
+        if cls._str(it.get('seriesId')) == '254':
+            return True
+        return 'seriesId=254' in cls._str(it.get('targetId'))
+
+    def _expectation_ids(self):
+        """期待榜全量 id（topId=254 共 50 条，含年份标注为当年的未开播剧），1h 内存缓存"""
+        now = time.time()
+        hit = getattr(self, '_expect_cache', None)
+        if hit and now - hit[0] < 3600:
+            return hit[1]
+        ids = set()
+        try:
+            env = self._request('/m-station/top/drama/list',
+                                {'topId': '254', 'pageNum': '1', 'pageSize': '50'},
+                                ttl=3600)
+            for r in ((env.get('data') or {}).get('content') or []):
+                vid = self._str(r.get('dramaId') or r.get('id'))
+                if vid:
+                    ids.add(vid)
+        except Exception:
+            pass
+        self._expect_cache = (now, ids)
+        return ids
+
+    def _is_upcoming(self, d, check_expect=False):
+        """未开播/即将上线条目：年份大于今年；搜索场景再核对期待榜 id（部分当年标注）"""
+        if not isinstance(d, dict):
+            return False
+        y = self._str(d.get('year'))
+        if y.isdigit() and int(y) > time.localtime().tm_year:
+            return True
+        if check_expect:
+            vid = self._str(d.get('dramaId') or d.get('id'))
+            if vid and vid in self._expectation_ids():
+                return True
+        return False
+
+    def _sections(self, data):
         out, seen = [], set()
         for s in (data.get('sections') or []):
             if not isinstance(s, dict):
                 continue
-            st = cls._str(s.get('sectionType'))
+            st = self._str(s.get('sectionType'))
             if st in ('INFO_FLOW', 'PLAYLET_INFO_FLOW'):
                 continue
             raw_list = []
             for item in (s.get('sectionContents') or []):
                 if isinstance(item, dict) and item.get('series'):
+                    if self._is_upcoming_group(item):
+                        continue        # 期待榜（即将上线）整组跳过，海报与内容一并去掉
                     raw_list.extend(item['series'])
                 elif isinstance(item, dict):
                     raw_list.append(item)
             raw_list.extend(s.get('content') or [])
             raw_list.extend(s.get('dramaList') or [])
             for r in raw_list:
-                c = cls._card(r)
+                if self._is_upcoming(r):
+                    continue
+                c = self._card(r)
                 if c and c['vod_id'] not in seen:
                     seen.add(c['vod_id'])
-                    out.append(cls._clean_card(c))
+                    out.append(self._clean_card(c))
         return out
 
     # ---------- 筛选表（按 tid 分组，TVBox filters 契约） ----------
@@ -821,12 +873,16 @@ class Spider(BaseSpider):
         mode = self.CH_META[tid][2]
         if mode == 'rank':
             top = self._pick(extend, 'topId') or '9'
+            if top not in tuple(v for _n, v in F_TOP):
+                top = '9'      # 已下线的期待榜(254)等旧筛选值回落到热播榜
             env = self._request('/m-station/top/drama/list',
                                 {'topId': top, 'pageNum': str(pg), 'pageSize': str(self.ROWS)},
                                 ttl=self.CACHE_TTL)
             data = env.get('data') or {}
             vlist, seen = [], set()
             for r in (data.get('content') or []):
+                if self._is_upcoming(r):
+                    continue
                 c = self._card(r)
                 if c and c['vod_id'] not in seen:
                     seen.add(c['vod_id'])
@@ -840,9 +896,12 @@ class Spider(BaseSpider):
                     'limit': len(vlist), 'total': 0}
         meta = self.CH_META[tid]
         base_type, base_area = meta[3], meta[4]
+        sort = self._pick(extend, 'sort') or 'hot'
+        if sort not in tuple(v for _n, v in F_SORT):
+            sort = 'hot'       # 已下线的 season_new 等旧筛选值回落最热
         body = {
             'area': self._pick(extend, 'area') or base_area,
-            'sort': self._pick(extend, 'sort') or 'hot',
+            'sort': sort,
             'year': self._pick(extend, 'year'),
             'dramaType': (self._pick(extend, 'dramaType') if tid == 'filter' else '') or base_type,
             'plotType': self._pick(extend, 'plotType'),
@@ -854,6 +913,8 @@ class Spider(BaseSpider):
                             ttl=self.CACHE_TTL)
         vlist, seen = [], set()
         for r in (env.get('data') or []):
+            if self._is_upcoming(r):
+                continue
             c = self._card(r)
             if c and c['vod_id'] not in seen:
                 seen.add(c['vod_id'])
@@ -879,6 +940,8 @@ class Spider(BaseSpider):
         vlist, seen = [], set()
         nxt = ''
         for r in (data.get('searchDramaList') or []):
+            if self._is_upcoming(r, check_expect=True):
+                continue
             c = self._card(r)
             if c and c['vod_id'] not in seen:
                 seen.add(c['vod_id'])
