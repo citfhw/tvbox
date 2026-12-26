@@ -30,17 +30,6 @@
       "timeout": 15
     },
     {
-      "key": "[磁力]电影港_py",
-      "name": "[磁力]电影港",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[磁力]电影港.py",
-      "ext": {},
-      "timeout": 10
-    },
-    {
       "key": "[蓝光]小苹果_py",
       "name": "[蓝光]小苹果",
       "type": 3,
@@ -48,105 +37,6 @@
       "quickSearch": 1,
       "filterable": 1,
       "api": "./py/[蓝光]小苹果.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]剧圈_py",
-      "name": "[高清]剧圈",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]剧圈.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[短剧]红果_py",
-      "name": "[短剧]红果",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[短剧]红果.py",
-      "ext": {},
-      "timeout": 25
-    },
-    {
-      "key": "[高清]两个BT影视_py",
-      "name": "[高清]两个BT影视",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]两个BT影视.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[蓝光]多多追剧_py",
-      "name": "[蓝光]多多追剧",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[蓝光]多多追剧.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]简云影视_py",
-      "name": "[高清]简云影视",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]简云影视.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]哈密瓜影院_py",
-      "name": "[高清]哈密瓜影院",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]哈密瓜影院.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]金牌_py",
-      "name": "[高清]金牌",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]金牌.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]光影_py",
-      "name": "[高清]光影",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]光影.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]4kvm在线影视_py",
-      "name": "[高清]4kvm在线影视",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]4kvm在线影视.py",
       "ext": {},
       "timeout": 15
     },
@@ -162,16 +52,59 @@
       "timeout": 15
     },
     {
-      "key": "[高清]共青春_py",
-      "name": "[高清]共青春",
+      "key": "[蓝光]多多追剧_py",
+      "name": "[蓝光]多多追剧",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[高清]共青春.py",
+      "api": "./py/[蓝光]多多追剧.py",
       "ext": {},
-      "timeout": 15,
-      "changeable": 0
+      "timeout": 15
+    },
+    {
+      "key": "[蓝光]懂片帝_py",
+      "name": "[蓝光]懂片帝",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[蓝光]懂片帝.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[蓝光]华谊影视_py",
+      "name": "[蓝光]华谊影视",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[蓝光]华谊影视.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[蓝光]爱看片片_py",
+      "name": "[蓝光]爱看片片",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[蓝光]爱看片片.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[蓝光]iLuju_py",
+      "name": "[蓝光]iLuju",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[蓝光]iLuju.py",
+      "ext": {},
+      "timeout": 20
     },
     {
       "key": "[蓝光]橘汁视频_py",
@@ -181,17 +114,6 @@
       "quickSearch": 1,
       "filterable": 1,
       "api": "./py/[蓝光]橘汁视频.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]大黄鸭影院_py",
-      "name": "[高清]大黄鸭影院",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]大黄鸭影院.py",
       "ext": {},
       "timeout": 15
     },
@@ -208,13 +130,146 @@
       "changeable": 0
     },
     {
-      "key": "[高清]嘀嗒影视_py",
-      "name": "[高清]嘀嗒影视",
+      "key": "[高清]金牌_py",
+      "name": "[高清]金牌",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[高清]嘀嗒影视.py",
+      "api": "./py/[高清]金牌.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]剧圈_py",
+      "name": "[高清]剧圈",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]剧圈.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]大黄鸭影院_py",
+      "name": "[高清]大黄鸭影院",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]大黄鸭影院.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]简云影视_py",
+      "name": "[高清]简云影视",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]简云影视.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]ppnix_py",
+      "name": "[高清]ppnix",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]ppnix.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]哈密瓜影院_py",
+      "name": "[高清]哈密瓜影院",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]哈密瓜影院.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]片库_py",
+      "name": "[高清]片库",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]片库.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]网飞猫_py",
+      "name": "[高清]网飞猫",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]网飞猫.py",
+      "ext": {},
+      "timeout": 25
+    },
+    {
+      "key": "[高清]共青春_py",
+      "name": "[高清]共青春",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]共青春.py",
+      "ext": {},
+      "timeout": 15,
+      "changeable": 0
+    },
+    {
+      "key": "[高清]光影_py",
+      "name": "[高清]光影",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]光影.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]厂长影视_py",
+      "name": "[高清]厂长影视",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]厂长影视.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]奶酪_py",
+      "name": "[高清]奶酪",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]奶酪.py",
+      "ext": {},
+      "timeout": 20
+    },
+    {
+      "key": "[高清]4kvm在线影视_py",
+      "name": "[高清]4kvm在线影视",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]4kvm在线影视.py",
       "ext": {},
       "timeout": 15
     },
@@ -230,26 +285,16 @@
       "timeout": 15
     },
     {
-      "key": "[磁力]荐片_py",
-      "name": "[磁力]荐片",
+      "key": "[高清]影巢_py",
+      "name": "[高清]影巢",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[磁力]荐片.py",
+      "api": "./py/[高清]影巢.py",
       "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]独播库_py",
-      "name": "[高清]独播库",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]独播库.py",
-      "ext": {},
-      "timeout": 15
+      "timeout": 15,
+      "changeable": 0
     },
     {
       "key": "[高清]看看鸭.py",
@@ -264,27 +309,71 @@
       "changeable": 0
     },
     {
-      "key": "[蓝光]懂片帝_py",
-      "name": "[蓝光]懂片帝",
+      "key": "[高清]独播库_py",
+      "name": "[高清]独播库",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[蓝光]懂片帝.py",
+      "api": "./py/[高清]独播库.py",
       "ext": {},
       "timeout": 15
     },
     {
-      "key": "[高清]影巢_py",
-      "name": "[高清]影巢",
+      "key": "[高清]奈飞工厂_py",
+      "name": "[高清]奈飞工厂",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[高清]影巢.py",
+      "api": "./py/[高清]奈飞工厂.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]文采_py",
+      "name": "[高清]文采",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]文采.py",
       "ext": {},
       "timeout": 15,
-      "changeable": 0
+      "comment": "冷启慢"
+    },
+    {
+      "key": "[高清]两个BT影视_py",
+      "name": "[高清]两个BT影视",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]两个BT影视.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[高清]瓜子_py",
+      "name": "[高清]瓜子",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]瓜子.py",
+      "ext": {},
+      "timeout": 25
+    },
+    {
+      "key": "[高清]嘀嗒影视_py",
+      "name": "[高清]嘀嗒影视",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]嘀嗒影视.py",
+      "ext": {},
+      "timeout": 15
     },
     {
       "key": "[高清]热播_py",
@@ -309,126 +398,37 @@
       "timeout": 15
     },
     {
-      "key": "[高清]片库_py",
-      "name": "[高清]片库",
+      "key": "[短剧]红果_py",
+      "name": "[短剧]红果",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[高清]片库.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[蓝光]爱看片片_py",
-      "name": "[蓝光]爱看片片",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[蓝光]爱看片片.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]厂长影视_py",
-      "name": "[高清]厂长影视",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]厂长影视.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]文采_py",
-      "name": "[高清]文采",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]文采.py",
-      "ext": {},
-      "timeout": 15,
-      "comment": "冷启慢"
-    },
-    {
-      "key": "[高清]奈飞工厂_py",
-      "name": "[高清]奈飞工厂",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]奈飞工厂.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]瓜子_py",
-      "name": "[高清]瓜子",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]瓜子.py",
+      "api": "./py/[短剧]红果.py",
       "ext": {},
       "timeout": 25
     },
     {
-      "key": "[蓝光]iLuju_py",
-      "name": "[蓝光]iLuju",
+      "key": "[磁力]电影港_py",
+      "name": "[磁力]电影港",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[蓝光]iLuju.py",
+      "api": "./py/[磁力]电影港.py",
       "ext": {},
-      "timeout": 20
+      "timeout": 10
     },
     {
-      "key": "[高清]奶酪_py",
-      "name": "[高清]奶酪",
+      "key": "[磁力]荐片_py",
+      "name": "[磁力]荐片",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[高清]奶酪.py",
-      "ext": {},
-      "timeout": 20
-    },
-    {
-      "key": "[蓝光]华谊影视_py",
-      "name": "[蓝光]华谊影视",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[蓝光]华谊影视.py",
+      "api": "./py/[磁力]荐片.py",
       "ext": {},
       "timeout": 15
-    },
-    {
-      "key": "[高清]ppnix_py",
-      "name": "[高清]ppnix",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]ppnix.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[高清]网飞猫_py",
-      "name": "[高清]网飞猫",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]网飞猫.py",
-      "ext": {},
-      "timeout": 25
     }
   ],
   "parses": [
