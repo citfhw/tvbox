@@ -184,6 +184,7 @@ _WC_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
 
 # 候选域名(按实测可用度排序); www.hkybqufgh.com 是原始主域, 保留兜底
 _WC_HOSTS = [
+    'https://www.sunnafh.com',  # qist csp_Jpys ext 现行域（实测 0.70s / 85 条）
     'https://y2s52n7.com',
     'https://m.9zhoukj.com',
     'https://m.jiabaide.cn',
@@ -295,13 +296,26 @@ class Spider(Spider):
             # 等探活完成, 但整轮 join 最多 3s(防止个别域 DNS/连接拖尾吃光预算);
             # 3s 内按 _WC_HOSTS 优先级取已成功者, 稳定性优先(不用命中即返回, 会偶发空数据)。
             join_end = time.time() + 3.0
-            for t in ths:
-                t.join(max(0.05, join_end - time.time()))
-            for h in _WC_HOSTS:            # 按优先级取, 不看返回先后
-                if results.get(h):
-                    self.host = h
-                    self._ok = True
+            # 按优先级轮询: 高位域一旦探活成功立即锁定, 不再干等慢域到 3s 预算耗尽
+            while time.time() < join_end:
+                done = True
+                for h in _WC_HOSTS:
+                    if h not in results:
+                        done = False
+                        break
+                    if results[h]:
+                        self.host = h
+                        self._ok = True
+                        break
+                if self._ok or done:
                     break
+                time.sleep(0.05)
+            if not self._ok:               # 按优先级取, 不看返回先后
+                for h in _WC_HOSTS:
+                    if results.get(h):
+                        self.host = h
+                        self._ok = True
+                        break
             if not self._ok:
                 # 探活超时(3s 内无一返回): 不放弃, 用首选域名继续, 让后续 _get 去验证/回退。
                 # 否则 homeContent 直接返回空, 会被核验判 empty( Contrary to fail 虽不计 fail 但线路不可用)。

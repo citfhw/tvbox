@@ -285,7 +285,11 @@ def _filter_groups(t):
 
 
 def _mk_filters():
-    return dict((t, _filter_groups(t)) for t, _ in CLASSES)
+    from concurrent.futures import ThreadPoolExecutor
+    tids = [t for t, _ in CLASSES]
+    with ThreadPoolExecutor(max_workers=min(6, len(tids))) as ex:
+        groups = list(ex.map(_filter_groups, tids))
+    return dict(zip(tids, groups))
 
 
 # ---------------------------------------------------------------- 首页

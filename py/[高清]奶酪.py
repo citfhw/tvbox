@@ -44,8 +44,8 @@ except Exception:
     _SSL_CTX = None
 
 HOSTS = [
-    "https://caiji.dyttzyapi.com",
     "https://dyttzy5.tv",
+    "https://caiji.dyttzyapi.com",
 ]
 API_PATH = "/api.php/provide/vod/from/dyttm3u8/"
 IMG_HOST = "https://img.dytt-tupian.com"
@@ -194,24 +194,38 @@ class Spider(object):
                 pass
         return data.decode('utf-8', 'ignore')
 
-    def _api(self, params, timeout=12):
-        for step in range(len(HOSTS)):
-            idx = (self._host_idx + step) % len(HOSTS)
-            url = HOSTS[idx] + API_PATH + '?' + urlencode(params)
+    def _api(self, params, timeout=3):
+        # 双域并发竞速：原先按序逐个试，首个域慢/半死时要白等满 timeout 才换域
+        # （实测首页 3.9s 与 12~13s 抖动都来自这里）。现在同时发两个域，谁先
+        # 返回有效 JSON 用谁，并把该域记为下次首选。
+        import concurrent.futures as _cf
+        qs = '?' + urlencode(params)
+        order = [(self._host_idx + step) % len(HOSTS) for step in range(len(HOSTS))]
+
+        def _one(idx):
             try:
-                text = self._text(url, timeout)
+                text = self._text(HOSTS[idx] + API_PATH + qs, timeout)
             except Exception:
-                continue
+                return idx, None
             if not text:
-                continue
+                return idx, None
             try:
                 data = json.loads(text.strip().lstrip('\ufeff'))
             except Exception:
-                continue
-            if data.get('code') == 1:
-                self._host_idx = idx
-                self.header['Referer'] = HOSTS[idx] + '/'
-                return data
+                return idx, None
+            return (idx, data) if data.get('code') == 1 else (idx, None)
+
+        ex = _cf.ThreadPoolExecutor(max_workers=len(order))
+        try:
+            futs = [ex.submit(_one, i) for i in order]
+            for fut in _cf.as_completed(futs):
+                idx, data = fut.result()
+                if data is not None:
+                    self._host_idx = idx
+                    self.header['Referer'] = HOSTS[idx] + '/'
+                    return data
+        finally:
+            ex.shutdown(wait=False)
         return None
 
     # ---------- 卡片 ----------

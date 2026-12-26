@@ -403,7 +403,7 @@ class Spider(Spider):
         return {
             "vod_id": str(vid),
             "vod_name": v.get("vod_name", ""),
-            "vod_pic": pic,
+            "vod_pic": _pg_img_wrap(pic),
             "vod_remarks": v.get("vod_remarks", "") or v.get("vod_year", "") or "HD",
         }
 
@@ -628,7 +628,7 @@ class Spider(Spider):
         vod = {
             "vod_id": vod_id,
             "vod_name": d.get("vod_name", ""),
-            "vod_pic": d.get("vod_pic", "") or "",
+            "vod_pic": _pg_img_wrap(d.get("vod_pic", "") or ""),
             "type_name": d.get("type_name", ""),
             "vod_year": d.get("vod_year", ""),
             "vod_area": d.get("vod_area", ""),
@@ -845,3 +845,166 @@ def _playlines_hook():
 
 
 _playlines_hook()
+
+# ----------------------------------------------------------------------------
+# 本地海报代理（大图缩略 + 300 条 LRU，代理异常自动回退原 URL）
+# ----------------------------------------------------------------------------
+import base64 as _pg_b64
+import collections as _pg_collections
+import re as _pg_re
+import threading as _pg_threading
+import urllib.parse as _pg_uparse
+import urllib.request as _pg_ureq
+try:
+    from http.server import BaseHTTPRequestHandler as _PG_BHR
+    from socketserver import ThreadingTCPServer as _PG_TTS
+    _PG_HAS_PX = True
+except Exception:
+    _PG_BHR = object
+    _PG_TTS = None
+    _PG_HAS_PX = False
+
+_PG_IMG_DIRECT_MAX = 262144
+_PG_IMG_W = 400
+_PG_IMG_CACHE = _pg_collections.OrderedDict()
+_PG_IMG_LOCK = _pg_threading.Lock()
+_PG_IMG_CACHE_MAX = 300
+_PG_PX_LOCK = _pg_threading.Lock()
+_PG_PX_PORT = 0
+_PG_IMG_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+
+
+def _pg_img_unwrap(u):
+    if u.lower().startswith(("https://wsrv.nl/?url=", "http://wsrv.nl/?url=")):
+        try:
+            inner = (_pg_uparse.parse_qs(_pg_uparse.urlparse(u).query).get("url") or [""])[0]
+            if inner:
+                return inner if inner.startswith(("http://", "https://")) else "https://" + inner
+        except Exception:
+            pass
+    return u
+
+
+def _pg_img_wsrv(orig):
+    return "https://wsrv.nl/?url=" + _pg_uparse.quote(_pg_re.sub(r"^https?://", "", orig), safe="") + "&w=%d&output=jpg&q=70" % _PG_IMG_W
+
+
+def _pg_img_fetch(u):
+    orig = _pg_img_unwrap(u)
+    hd = {"User-Agent": _PG_IMG_UA, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
+    r = _pg_ureq.urlopen(_pg_ureq.Request(orig, headers=hd), timeout=8)
+    data = r.read()
+    ct = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    is_img = (ct.startswith("image/") or data[:3] == b"\xff\xd8\xff"
+              or data[:4] == b"\x89PNG" or data[:4] == b"RIFF")
+    if not is_img or not data:
+        raise RuntimeError("not image")
+    if ct == "image/jpeg" and len(data) <= _PG_IMG_DIRECT_MAX:
+        return "image/jpeg", data
+    try:
+        r2 = _pg_ureq.urlopen(_pg_ureq.Request(_pg_img_wsrv(orig), headers=hd), timeout=10)
+        d2 = r2.read()
+        if d2 and d2[:2] == b"\xff\xd8":
+            return "image/jpeg", d2
+    except Exception:
+        pass
+    return (ct or "image/jpeg"), data
+
+
+def _pg_img_cache_get(u):
+    with _PG_IMG_LOCK:
+        v = _PG_IMG_CACHE.get(u)
+        if v is not None:
+            _PG_IMG_CACHE.move_to_end(u)
+        return v
+
+
+def _pg_img_cache_put(u, v):
+    with _PG_IMG_LOCK:
+        _PG_IMG_CACHE[u] = v
+        _PG_IMG_CACHE.move_to_end(u)
+        while len(_PG_IMG_CACHE) > _PG_IMG_CACHE_MAX:
+            _PG_IMG_CACHE.popitem(last=False)
+
+
+def _pg_px_handler():
+    class _H(_PG_BHR):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            try:
+                pr = _pg_uparse.urlparse(self.path)
+                q = _pg_uparse.parse_qs(pr.query)
+                if pr.path != "/i" or not q.get("u"):
+                    body = b"img proxy"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                u = _pg_b64.urlsafe_b64decode(q["u"][0] + "=" * (-len(q["u"][0]) % 4)).decode("utf-8")
+                hit = _pg_img_cache_get(u)
+                if hit is None:
+                    try:
+                        hit = _pg_img_fetch(u)
+                        _pg_img_cache_put(u, hit)
+                    except Exception:
+                        hit = None
+                if not hit:
+                    self.send_response(302)
+                    self.send_header("Location", _pg_img_wsrv(_pg_img_unwrap(u)))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                ct, data = hit
+                self.send_response(200)
+                self.send_header("Content-Type", ct)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=604800")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception:
+                try:
+                    self.send_response(500)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                except Exception:
+                    pass
+    return _H
+
+
+def _pg_px_start():
+    global _PG_PX_PORT
+    with _PG_PX_LOCK:
+        if _PG_PX_PORT:
+            return _PG_PX_PORT
+        if not _PG_HAS_PX:
+            return 0
+        try:
+            srv = _PG_TTS(("127.0.0.1", 0), _pg_px_handler())
+            srv.daemon_threads = True
+            srv.allow_reuse_address = True
+            _PG_PX_PORT = srv.server_address[1]
+            _pg_threading.Thread(target=srv.serve_forever, daemon=True).start()
+        except Exception:
+            _PG_PX_PORT = 0
+        return _PG_PX_PORT
+
+
+def _pg_img_wrap(url):
+    u = str(url or "").strip()
+    if not u or "127.0.0.1" in u:
+        return u
+    try:
+        p = _pg_px_start()
+        if not p:
+            return u
+        key = _pg_b64.urlsafe_b64encode(u.encode("utf-8")).decode("ascii")
+        return "http://127.0.0.1:%d/i?u=%s" % (p, key)
+    except Exception:
+        return u

@@ -13,7 +13,8 @@
 2. 图片直连加载（不走代理，确保分类栏出图）—— 学习星辰影视优点。
 3. 多层级卡片解析，data-src 懒加载图片正确提取。
 4. 底部筛选器: 支持地区、类型、年份、排序筛选。
-5. 播放采用 wasmtime + WASM 直接提取 m3u8 直链（parse:0），无 Node.js 依赖。
+5. 播放采用 wasmtime + WASM 直接提取 m3u8 直链（parse:0），无 Node.js 依赖；
+   并按站点播放器同款换线逻辑（exclude 轮换 + 首片测速）择优 CDN 边缘节点。
    如果 wasmtime 不可用，回退到 parse:1 网页解析。
 6. 实时抓取动态域名，防止网站更换域名。
 7. 兼容 FongMi/TV (T3) & WebHomeTV / PeekPro (T4)。
@@ -604,14 +605,31 @@ class Spider(Spider):
     _wasm_binary_path = ''
     _wasm_cache_dir = ''
 
+    def _wasm_file_ok(self, path):
+        """校验 WASM 缓存文件是否完整可解析（防止下载中断/传输损坏的残包被长期复用）"""
+        try:
+            size = os.path.getsize(path)
+            if size < 20000:
+                return False
+            with open(path, 'rb') as f:
+                data = f.read()
+            if data[:8] != b'\x00asm\x01\x00\x00\x00':
+                return False
+            import wasmtime
+            wasmtime.Module(wasmtime.Engine(), data)
+            return True
+        except Exception:
+            return False
+
     def _get_wasm_binary(self, html=''):
         """下载并缓存 WASM 二进制文件。返回文件路径或 None。"""
         try:
             cache_dir = os.path.join(tempfile.gettempdir(), '4kvms_wasm')
             wasm_path = os.path.join(cache_dir, 'nbmovie_wasm_bg.wasm')
 
-            # 检查缓存（文件存在且不超过7天）
-            if os.path.exists(wasm_path) and (time.time() - os.path.getmtime(wasm_path) < 7 * 86400):
+            # 检查缓存（文件完整且不超过7天）
+            if (os.path.exists(wasm_path) and self._wasm_file_ok(wasm_path)
+                    and (time.time() - os.path.getmtime(wasm_path) < 7 * 86400)):
                 self._wasm_binary_path = wasm_path
                 self._wasm_cache_dir = cache_dir
                 return wasm_path
@@ -649,11 +667,19 @@ class Spider(Spider):
             r = self.fetch(wasm_bg_url, headers=self.header, timeout=30)
             content = r.content if hasattr(r, 'content') else r.text.encode('utf-8')
 
-            if not content or len(content) < 100:
+            # 完整性校验 + 原子写入，避免半个 wasm 落盘后 7 天内反复加载失败
+            if not content or len(content) < 20000 or content[:8] != b'\x00asm\x01\x00\x00\x00':
+                return None
+            try:
+                import wasmtime
+                wasmtime.Module(wasmtime.Engine(), content)
+            except Exception:
                 return None
 
-            with open(wasm_path, 'wb') as f:
+            tmp_path = wasm_path + '.tmp%d' % int(time.time() * 1000)
+            with open(tmp_path, 'wb') as f:
                 f.write(content)
+            os.replace(tmp_path, wasm_path)
 
             self._wasm_binary_path = wasm_path
             self._wasm_cache_dir = cache_dir
@@ -857,49 +883,231 @@ class Spider(Spider):
         except Exception:
             return None
 
-    def _extract_m3u8_wasm(self, vod_slug, dataid, nb_st, userlink, html=''):
-        """
-        使用 wasmtime + WASM 提取 m3u8 直链。
-        如果 wasmtime 不可用或提取失败，返回 None。
-        """
+    # ===================================================================
+    #  CDN 边缘节点测速择优 (2026-12-26)
+    # -------------------------------------------------------------------
+    # 站点播放器(hls.js)检测到分片卡顿/超时会用 exclude 重新调签名 API，
+    # 让服务端换一个边缘节点。旧脚本固定取第一次 API 返回的 m3u8，默认
+    # 节点实测只有 ~100-250KB/s，而 1080p 峰值分片 6MB/5s，必卡顿。
+    # 这里复刻站点换线逻辑：枚举节点 → 探测首分片吞吐 → 选最快节点。
+    # ===================================================================
+    _edge_hosts = []              # 已发现的边缘节点 host（类级共享）
+    _best_edge = {'host': '', 'ts': 0}
+    _edge_fast_kbps = 320         # 首片探测达到即认为够快，停止继续探测
+    _edge_min_kbps = 150          # 缓存节点低于此速度就重新择优
+    _edge_budget = 14.0           # 节点择优时间预算(秒)
+    _edge_max_candidates = 4      # 最多探测几个节点
+    _edge_ttl = 12 * 3600
+
+    def _edge_cache_path(self):
         try:
-            # 确保 WASM 二进制可用
-            if not self._wasm_binary_path or not os.path.exists(self._wasm_binary_path):
-                wasm_path = self._get_wasm_binary(html)
-                if not wasm_path:
-                    return None
+            d = os.path.join(tempfile.gettempdir(), '4kvms_wasm')
+            if not os.path.isdir(d):
+                os.makedirs(d, exist_ok=True)
+            return os.path.join(d, 'edge_best.json')
+        except Exception:
+            return ''
 
-            # 尝试多个画质
-            for quality in ['1080', '720', '540', '360', '']:
-                api_url = self._wasm_build_play_url(dataid, vod_slug, quality, userlink, nb_st)
-                if not api_url:
-                    continue
+    def _load_edge_cache(self):
+        try:
+            p = self._edge_cache_path()
+            if p and os.path.exists(p):
+                with open(p, 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+                    if isinstance(d, dict):
+                        for h in (d.get('known') or []):
+                            if h and h not in self._edge_hosts:
+                                self._edge_hosts.append(h)
+                        host = d.get('host') or ''
+                        ts = float(d.get('ts') or 0)
+                        if host and time.time() - ts < self._edge_ttl:
+                            self._best_edge = {'host': host, 'ts': ts}
+        except Exception:
+            pass
+        return self._best_edge
 
-                full_url = self.host + api_url
+    def _save_edge_cache(self, host):
+        try:
+            if not host:
+                return
+            if host not in self._edge_hosts:
+                self._edge_hosts.append(host)
+            self._best_edge = {'host': host, 'ts': time.time()}
+            p = self._edge_cache_path()
+            if p:
+                with open(p, 'w', encoding='utf-8') as f:
+                    json.dump({'host': host, 'ts': self._best_edge['ts'],
+                               'known': self._edge_hosts[-12:]}, f)
+        except Exception:
+            pass
 
-                # 请求 API 获取 m3u8
-                api_headers = {
+    def _api_play_url(self, slug, dataid, nb_st, userlink, quality, exclude=None, switches=0):
+        """调签名 API 取 m3u8 地址；exclude 让服务端避开指定节点。
+        返回 m3u8 字符串；API 正常但没有可播地址返回 ''；网络/接口失败返回 None。"""
+        try:
+            api_url = self._wasm_build_play_url(dataid, slug, quality, userlink, nb_st)
+            if not api_url:
+                return None
+            qs = 'session_id=%s&switches=%d' % (os.urandom(16).hex(), switches)
+            if exclude:
+                qs += '&exclude=' + quote(','.join(exclude), safe=',.')
+            full_url = self.host + api_url + ('&' if '?' in api_url else '?') + qs
+            api_headers = {
+                'User-Agent': self.header['User-Agent'],
+                'Referer': self.host + '/play/' + slug,
+                'Accept': 'application/json, text/plain, */*',
+                'X-Requested-With': 'XMLHttpRequest',
+            }
+            r = self.fetch(full_url, headers=api_headers, timeout=10)
+            text = r.text if hasattr(r, 'text') else r.content.decode('utf-8', errors='ignore')
+            data = json.loads(text)
+            if data.get('code') != 200:
+                return None
+            d = data.get('data') or {}
+            qurls = d.get('quality_urls') or []
+            # 优先 current_quality 指向的那一档，其次第一个非会员哨兵("1")的地址
+            cur = d.get('current_quality')
+            if isinstance(cur, int) and 0 <= cur < len(qurls):
+                u = qurls[cur].get('url') or ''
+                if u and u != '1' and u.startswith('http'):
+                    return u
+            for q in qurls:
+                u = q.get('url') or ''
+                if u and u != '1' and u.startswith('http'):
+                    return u
+            return ''
+        except Exception:
+            return None
+
+    def _probe_edge(self, m3u8_url, timeout=6):
+        """拉播放列表并 Range 探测首个分片，测该节点实际吞吐(KB/s)。
+        播放列表拉不到返回 None；分片探测失败时 kbps 记 0（仍保留 host 供换线）。"""
+        try:
+            hdr = {'User-Agent': self.header['User-Agent'], 'Accept': '*/*'}
+            r = self.fetch(m3u8_url, headers=hdr, timeout=timeout)
+            if getattr(r, 'status_code', 0) != 200:
+                return None
+            txt = r.text if hasattr(r, 'text') else r.content.decode('utf-8', errors='ignore')
+            if '#EXTM3U' not in txt:
+                return None
+            seg = ''
+            for line in txt.splitlines():
+                line = line.strip()
+                if line and not line.startswith('#'):
+                    seg = line
+                    break
+            if not seg:
+                return None
+            if seg.startswith('/'):
+                seg = self.host + seg
+            host = urlparse(seg).netloc
+            if not host:
+                return None
+            kbps = 0.0
+            try:
+                t0 = time.time()
+                pr = self.fetch(seg, headers={
                     'User-Agent': self.header['User-Agent'],
-                    'Referer': self.host + '/play/' + vod_slug,
-                    'Accept': 'application/json, text/plain, */*',
-                    'X-Requested-With': 'XMLHttpRequest',
-                }
+                    'Accept': '*/*',
+                    'Range': 'bytes=0-262143',
+                }, timeout=timeout)
+                dt = time.time() - t0
+                if getattr(pr, 'status_code', 0) in (200, 206):
+                    n = len(pr.content if hasattr(pr, 'content') else pr.text.encode('utf-8'))
+                    if n >= 1024:
+                        kbps = n / 1024.0 / max(dt, 0.05)
+            except Exception:
+                pass
+            return {'m3u8': m3u8_url, 'host': host, 'kbps': kbps}
+        except Exception:
+            return None
 
-                r = self.fetch(full_url, headers=api_headers, timeout=15)
-                text = r.text if hasattr(r, 'text') else r.content.decode('utf-8', errors='ignore')
+    def _pick_fast_stream(self, slug, dataid, nb_st, userlink, quality):
+        """枚举候选节点并测速，返回最快的 {'m3u8','host','kbps'}。
+        该画质没有可播地址返回 ''；网络/接口失败返回 None。"""
+        t0 = time.time()
+        cache = self._load_edge_cache()
+        known = list(self._edge_hosts)
+        cands = []
+        seen = []
+        net_fail = False
 
-                try:
-                    data = json.loads(text)
-                    if data.get('code') == 200 and data.get('data', {}).get('quality_urls'):
-                        urls = [q for q in data['data']['quality_urls'] if q.get('url') and q['url'] != '1']
-                        if urls:
-                            return urls[0]['url']
-                except Exception:
-                    continue
+        # 1) 先用上次测好的节点（exclude 掉其它已知节点，让服务端尽量给回它；
+        #    若节点池有变动返回了别的节点，就当第一个候选照常测速）
+        last = cache.get('host') if isinstance(cache, dict) else ''
+        if last:
+            others = [h for h in known if h != last]
+            m3u8 = self._api_play_url(slug, dataid, nb_st, userlink, quality,
+                                      exclude=others or None, switches=1)
+            if m3u8 is None:
+                return None
+            if m3u8 == '':
+                return ''
+            p = self._probe_edge(m3u8)
+            if p:
+                seen.append(p['host'])
+                cands.append(p)
+                if p['host'] not in self._edge_hosts:
+                    self._edge_hosts.append(p['host'])
+                if p['kbps'] >= self._edge_min_kbps:
+                    self._save_edge_cache(p['host'])
+                    return p
 
+        # 2) 按 exclude 轮换枚举其它节点，逐个测速
+        switches = len(seen)
+        while (len(cands) < self._edge_max_candidates
+               and time.time() - t0 < self._edge_budget - 1.5):
+            m3u8 = self._api_play_url(slug, dataid, nb_st, userlink, quality,
+                                      exclude=seen or None, switches=switches)
+            switches += 1
+            if m3u8 is None:
+                net_fail = True
+                break
+            if m3u8 == '':
+                break
+            p = self._probe_edge(m3u8)
+            if not p:
+                break
+            if p['host'] in seen:
+                break            # 服务端没给出新节点（池子已轮完）
+            seen.append(p['host'])
+            cands.append(p)
+            if p['host'] not in self._edge_hosts:
+                self._edge_hosts.append(p['host'])
+            if p['kbps'] >= self._edge_fast_kbps:
+                break
+
+        if not cands:
+            return None if net_fail else ''
+        best = max(cands, key=lambda x: x['kbps'])
+        self._save_edge_cache(best['host'])
+        return best
+
+    def _extract_best_stream(self, vod_slug, dataid, nb_st, userlink, html=''):
+        """WASM 签名 + 节点测速，返回最优 m3u8 信息（m3u8/host/kbps）或 None。"""
+        try:
+            try:
+                import wasmtime  # noqa: F401
+            except Exception:
+                return None
+            if (not self._wasm_binary_path or not os.path.exists(self._wasm_binary_path)
+                    or not self._wasm_file_ok(self._wasm_binary_path)):
+                if not self._get_wasm_binary(html):
+                    return None
+            for quality in ['1080', '720', '540', '360', '']:
+                best = self._pick_fast_stream(vod_slug, dataid, nb_st, userlink, quality)
+                if best:
+                    return best
+                if best is None:
+                    return None      # 网络/签名接口失败，换画质无意义
             return None
         except Exception:
             return None
+
+    def _extract_m3u8_wasm(self, vod_slug, dataid, nb_st, userlink, html=''):
+        """兼容旧调用：返回最优 m3u8 地址或 None。"""
+        best = self._extract_best_stream(vod_slug, dataid, nb_st, userlink, html)
+        return best.get('m3u8') if best else None
 
     def playerContent(self, flag, id, vipFlags):
         """
@@ -960,16 +1168,39 @@ class Spider(Spider):
             if userlink_m:
                 userlink = userlink_m.group(1)
 
-            # 尝试通过 WASM 提取 m3u8 直链
+            # 尝试通过 WASM 提取 m3u8 直链（多 CDN 节点测速择优）
             if dataid and nb_st:
-                m3u8 = self._extract_m3u8_wasm(vod_slug, dataid, nb_st, userlink, html)
-                if m3u8:
+                best = self._extract_best_stream(vod_slug, dataid, nb_st, userlink, html)
+                if not best:
+                    _has_wt = True
+                    try:
+                        import wasmtime  # noqa: F401
+                    except Exception:
+                        _has_wt = False
+                    # 页面时间戳过期 / 签名接口偶发失败：刷新播放页参数重试一次
+                    if _has_wt:
+                        try:
+                            html2 = self._fetch_html('/play/%s' % vod_slug)
+                            m2 = re.search(r'id="nb-st"\s+content="([^"]+)"', html2)
+                            u2 = re.search(r"userlink:'([^']+)'", html2)
+                            d2 = re.search(r'dataid="(\d+)"', html2)
+                            if m2:
+                                nb_st = m2.group(1)
+                            if u2:
+                                userlink = u2.group(1)
+                            if not dataid and d2:
+                                dataid = d2.group(1)
+                            if dataid and nb_st:
+                                best = self._extract_best_stream(vod_slug, dataid, nb_st, userlink, html2)
+                        except Exception:
+                            pass
+                if best and best.get('m3u8'):
+                    # 与站点播放器一致：CDN 请求不带 Referer（referrerPolicy: no-referrer）
                     return {
                         'parse': 0,
-                        'url': m3u8,
+                        'url': best['m3u8'],
                         'header': {
                             'User-Agent': self.header['User-Agent'],
-                            'Referer': self.host + '/',
                         },
                     }
 

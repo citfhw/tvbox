@@ -7,7 +7,7 @@
   "spider": "",
   "sites": [
     {
-      "key": "豆瓣推荐.py",
+      "key": "豆瓣推荐_py",
       "name": "豆瓣推荐",
       "type": 3,
       "searchable": 0,
@@ -19,13 +19,13 @@
       "comment": "豆瓣推荐 无播放线路所以这样设置"
     },
     {
-      "key": "[4K]河豚_py",
-      "name": "[4K]河豚",
+      "key": "[蓝光]河豚_py",
+      "name": "[蓝光]河豚",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[4K]河豚.py",
+      "api": "./py/[蓝光]河豚.py",
       "ext": {},
       "timeout": 15
     },
@@ -41,13 +41,13 @@
       "timeout": 10
     },
     {
-      "key": "[4K]小苹果_py",
-      "name": "[4K]小苹果",
+      "key": "[蓝光]小苹果_py",
+      "name": "[蓝光]小苹果",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[4K]小苹果.py",
+      "api": "./py/[蓝光]小苹果.py",
       "ext": {},
       "timeout": 15
     },
@@ -85,13 +85,13 @@
       "timeout": 15
     },
     {
-      "key": "[4K]多多追剧_py",
-      "name": "[4K]多多追剧",
+      "key": "[蓝光]多多追剧_py",
+      "name": "[蓝光]多多追剧",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[4K]多多追剧.py",
+      "api": "./py/[蓝光]多多追剧.py",
       "ext": {},
       "timeout": 15
     },
@@ -151,13 +151,13 @@
       "timeout": 15
     },
     {
-      "key": "[4K]4K-AV_py",
-      "name": "[4K]4K-AV",
+      "key": "[蓝光]4K-AV_py",
+      "name": "[蓝光]4K-AV",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[4K]4K-AV.py",
+      "api": "./py/[蓝光]4K-AV.py",
       "ext": {},
       "timeout": 15
     },
@@ -174,13 +174,13 @@
       "changeable": 0
     },
     {
-      "key": "[4K]橘汁视频_py",
-      "name": "[4K]橘汁视频",
+      "key": "[蓝光]橘汁视频_py",
+      "name": "[蓝光]橘汁视频",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[4K]橘汁视频.py",
+      "api": "./py/[蓝光]橘汁视频.py",
       "ext": {},
       "timeout": 15
     },
@@ -252,17 +252,6 @@
       "timeout": 15
     },
     {
-      "key": "[高清]UU影视_py",
-      "name": "[高清]UU影视",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]UU影视.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
       "key": "[高清]看看鸭.py",
       "name": "[高清]看看鸭",
       "type": 3,
@@ -275,13 +264,13 @@
       "changeable": 0
     },
     {
-      "key": "[4K]懂片帝_py",
-      "name": "[4K]懂片帝",
+      "key": "[蓝光]懂片帝_py",
+      "name": "[蓝光]懂片帝",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[4K]懂片帝.py",
+      "api": "./py/[蓝光]懂片帝.py",
       "ext": {},
       "timeout": 15
     },
@@ -309,13 +298,13 @@
       "timeout": 15
     },
     {
-      "key": "[高清]人人视频_py",
-      "name": "[高清]人人视频",
+      "key": "[标清]人人视频_py",
+      "name": "[标清]人人视频",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[高清]人人视频.py",
+      "api": "./py/[标清]人人视频.py",
       "ext": {},
       "timeout": 15
     },
@@ -331,13 +320,13 @@
       "timeout": 15
     },
     {
-      "key": "[4K]爱看片片_py",
-      "name": "[4K]爱看片片",
+      "key": "[蓝光]爱看片片_py",
+      "name": "[蓝光]爱看片片",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[4K]爱看片片.py",
+      "api": "./py/[蓝光]爱看片片.py",
       "ext": {},
       "timeout": 15
     },
@@ -387,13 +376,13 @@
       "timeout": 25
     },
     {
-      "key": "[4K]iLuju_py",
-      "name": "[4K]iLuju",
+      "key": "[蓝光]iLuju_py",
+      "name": "[蓝光]iLuju",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[4K]iLuju.py",
+      "api": "./py/[蓝光]iLuju.py",
       "ext": {},
       "timeout": 20
     },
@@ -409,13 +398,13 @@
       "timeout": 20
     },
     {
-      "key": "[4K]华谊影视_py",
-      "name": "[4K]华谊影视",
+      "key": "[蓝光]华谊影视_py",
+      "name": "[蓝光]华谊影视",
       "type": 3,
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "api": "./py/[4K]华谊影视.py",
+      "api": "./py/[蓝光]华谊影视.py",
       "ext": {},
       "timeout": 15
     },
@@ -429,6 +418,17 @@
       "api": "./py/[高清]ppnix.py",
       "ext": {},
       "timeout": 15
+    },
+    {
+      "key": "[高清]网飞猫_py",
+      "name": "[高清]网飞猫",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[高清]网飞猫.py",
+      "ext": {},
+      "timeout": 25
     }
   ],
   "parses": [
@@ -1262,6 +1262,6 @@
     "vip.ffzyad.com",
     "https://lf1-cdn-tos.bytegoofy.com/obj/tos-cn-i-dy/455ccf9e8ae744378118e4bd289288dd"
   ],
-  "home": "[4K]小苹果_py",
+  "home": "豆瓣推荐_py",
   "parse": ""
 }

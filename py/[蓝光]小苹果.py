@@ -9,10 +9,13 @@
 """
 # -*- coding: utf-8 -*-
 # 站点: 小苹果（APP 采集源，原配置用壳内置 csp_AppDrama 引擎）
-# 原型 ext: {"appName":"小苹果","pkg":"com.juechufsh.android.xpg1",
-#            "site":"https://xpgandroid03-1372779881.cos.ap-beijing.myqcloud.com/app_xpg_android.txt",
-#            "version":"1.0.0.3","decrypt":"0","publicKey":...,"dataKey":...,"dataIv":...}
-# 协议: site 配置下载 -> {"domain":"http://122.228.193.211:18008"} 作为接口域
+# 原型 ext(qist/tvbox jsm.json「苹果 • APP」, api=csp_AppDrama):
+#   {"appName":"小苹果","pkg":"com.juechufsh.android.xpg1",
+#    "site":"https://xpgandroid03-1372779881.cos.ap-beijing.myqcloud.com/app_xpg_android.txt",
+#    "version":"1.0.0.3","decrypt":"1","publicKey":...,"dataKey":...,"dataIv":...}
+#   2026-12-26 现场 site 配置: {"domain":"http://122.228.193.199:30399","enabled":true}
+#   注意 qist ext 的 host 为空串、键名为 dataKey/site/version，init 已兼容 mSafeCode/host/vName。
+# 协议: site 配置下载 -> {"domain":"..."} 作为接口域
 #       请求头 publicParams = AES-256-CBC(commonKey) 加密的设备信息(hex)
 #       签名 sig = RSA(公钥, ts+random+vApp)；业务参数走 protobuf + AES-ECB(dataKey)
 #       响应亦为 protobuf（取 field 3）
@@ -50,15 +53,20 @@
 
 # -*- coding: utf-8 -*-
 import base64
+import collections
 import html
 import json
+import os
 import random
 import re
 import struct
 import sys
+import tempfile
+import threading
 import time
+import urllib.request
 import uuid
-from urllib.parse import quote
+from urllib.parse import quote, urlparse, parse_qs
 
 sys.path.append('..')
 
@@ -213,6 +221,9 @@ def _check_http(r):
         raise RuntimeError("HTTP %s" % code)
 
 
+_CAT_PAGESIZE = 48   # 实测服务端 pagesize=48/60 均 0.20s 返回，21→48 让每页海报翻倍
+
+
 class Spider(BaseSpider):
     CONFIG = {
         "appName": "小苹果",
@@ -222,6 +233,7 @@ class Spider(BaseSpider):
         "pkg": "com.juechufsh.android.xpg1",
         "host": "https://xpgandroid03-1372779881.cos.ap-beijing.myqcloud.com/app_xpg_android.txt",
         "vName": "1.0.0.3",
+        "decrypt": "1",
         "from": "4K,蓝光,超清"
     }
 
@@ -245,12 +257,14 @@ class Spider(BaseSpider):
             except:
                 self.cfg['host'] = extend.strip()
 
-        self.host = str(self.cfg.get("host", "")).rstrip("/")
+        # 兼容 qist jsm.json 现行 ext 键名（dataKey/site/version + 空 host），
+        # 同时保留旧内置 CONFIG 的 mSafeCode/host/vName；任一来源缺失时自动回退另一组。
+        self.host = str(self.cfg.get("host") or self.cfg.get("site") or "").rstrip("/")
         self.public_key = str(self.cfg.get("publicKey", ""))
-        self.data_key = str(self.cfg.get("mSafeCode", ""))
+        self.data_key = str(self.cfg.get("mSafeCode") or self.cfg.get("dataKey") or "")
         self.data_iv = str(self.cfg.get("dataIv", ""))
         self.common_key = "ed5fdsgucxumegqa"
-        self.version = str(self.cfg.get("vName", "3.0.2.1"))
+        self.version = str(self.cfg.get("vName") or self.cfg.get("version") or "3.0.2.1")
         self.session = requests.Session() if requests else None
         self.dynamic_key = ""
 
@@ -577,8 +591,8 @@ class Spider(BaseSpider):
                     or any(h in low for h in cls._WEBP_MIXED_HOSTS))
         if need_jpg:
             no_scheme = re.sub(r"^https?://", "", u)
-            return "https://wsrv.nl/?url=" + quote(no_scheme, safe="") + "&output=jpg"
-        return u
+            u = "https://wsrv.nl/?url=" + quote(no_scheme, safe="") + "&output=jpg"
+        return _pg_img_wrap(u)
 
     def _parse_drama(self, raw):
         f = self._pb_parse(raw)
@@ -795,7 +809,7 @@ class Spider(BaseSpider):
         if str(tid) == "23":
             return self._four_k_content(pg)
         params = {
-            "pagesize": "21",
+            "pagesize": str(_CAT_PAGESIZE),
             "typeId1": str(tid),
             "page": str(pg),
             # 仅下发实测生效的参数; vodStar/vodState/vodVersion 实测被静默忽略, 不下发
@@ -836,16 +850,16 @@ class Spider(BaseSpider):
             # field 16 = 筛选后的总条数; 本页不足每页上限时 pagecount 收敛为当前页
             total = int(self._first(f, 16, 0))
             pagecount = int(pg)
-            if len(dramas) >= 21 and total > 0:
-                pagecount = (total + 20) // 21
+            if len(dramas) >= _CAT_PAGESIZE and total > 0:
+                pagecount = (total + _CAT_PAGESIZE - 1) // _CAT_PAGESIZE
             # 封面命中死图床(pic.findjs.top 图片服务已死)的条目用详情接口补活图
             try:
-                self._fix_dead_pics(dramas)
+                self._fix_dead_pics(dramas, limit=2)
             except Exception:
                 pass
-            return {"list": dramas, "page": int(pg), "pagecount": pagecount, "limit": 21, "total": total}
+            return {"list": dramas, "page": int(pg), "pagecount": pagecount, "limit": _CAT_PAGESIZE, "total": total}
         except:
-            return {"list": [], "page": int(pg or 1), "pagecount": 0, "limit": 21, "total": 0}
+            return {"list": [], "page": int(pg or 1), "pagecount": 0, "limit": _CAT_PAGESIZE, "total": 0}
 
     def _four_k_items(self):
         """4K专区内容源：首页精选区块「4K大片/4K好剧」(from=manual)。
@@ -888,7 +902,7 @@ class Spider(BaseSpider):
             pg = 1
         if pg < 1:
             pg = 1
-        limit = 21
+        limit = _CAT_PAGESIZE
         items = self._four_k_items()
         total = len(items)
         start = (pg - 1) * limit
@@ -960,18 +974,23 @@ class Spider(BaseSpider):
     def searchContent(self, key, quick, pg="1"):
         self._ensure()
         try:
-            raw = self._post("/api/proto/v5/drama/search", self._secure_body({"searchKeys": key, "page": str(pg), "pagesize": "21"}))
+            p = int(pg or 1)
+        except Exception:
+            p = 1
+        try:
+            raw = self._post("/api/proto/v5/drama/search", self._secure_body({"searchKeys": key, "page": str(p), "pagesize": "48"}))
             results = self._parse_drama_page(raw)
-            # 只取第一个搜索结果，确保精准匹配
+            # 全量下发搜索结果（旧版硬编码只取 results[0]，「庆余年」9 条仅出 1 条）
             if results:
                 try:
-                    self._fix_dead_pics(results, limit=1)
+                    self._fix_dead_pics(results, limit=2)
                 except Exception:
                     pass
-                return {"list": [results[0]]}
-            return {"list": []}
+                pagecount = p if len(results) < 48 else p + 1
+                return {"list": results, "page": p, "pagecount": pagecount, "limit": 48, "total": ""}
+            return {"list": [], "page": p, "pagecount": p, "limit": 48, "total": 0}
         except:
-            return {"list": []}
+            return {"list": [], "page": p, "pagecount": p, "limit": 48, "total": 0}
 
     def _playerContent_raw(self, flag, id, vipFlags):
         # 部分壳(OK影视/FongMi)会把整个选集条目 "名称$token" 直接传给 playerContent
@@ -1071,6 +1090,172 @@ class Spider(BaseSpider):
                 self.session.close()
             except:
                 pass
+
+# ============================================================================
+# 本地海报代理（2026-12-26 对齐 qist jsm.json「苹果 • APP」实测）
+# 旧版 _norm_pic 把 nos.netease.com 全量塞给境外 wsrv.nl 转 jpg：首页 90 张里
+# 87 张走 wsrv，抽样实测均 1.73s / 117KB（最大 3.71s / 951KB）。而直连原图
+# 仅 0.21s，其中 60 张本身就是 image/jpeg；22 张 WebP + 4 张 PNG 才需转码，
+# 且 nos.netease.com 有 2 张 .jpg 实为 WebP，靠后缀判断会漏给 TVBox 裂图。
+# 本地 127.0.0.1 代理按实际 Content-Type 分流：JPEG≤256KB 直出，WebP/PNG/大图
+# 才走 wsrv 缩到 400 宽 jpg；带 300 条内存 LRU。代理起不来则退回原 URL 自愈。
+# ============================================================================
+_PG_IMG_DIRECT_MAX = 262144
+_PG_IMG_W = 400
+_PG_IMG_CACHE = collections.OrderedDict()
+_PG_IMG_LOCK = threading.Lock()
+_PG_IMG_CACHE_MAX = 300
+_PG_PX_LOCK = threading.Lock()
+_PG_PX_PORT = 0
+_PG_IMG_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+
+try:
+    from http.server import BaseHTTPRequestHandler as _PG_BHR
+    from socketserver import ThreadingTCPServer as _PG_TTS
+    _PG_HAS_PX = True
+except Exception:
+    _PG_BHR = object
+    _PG_TTS = None
+    _PG_HAS_PX = False
+
+
+def _pg_img_unwrap(u):
+    """还原旧版 wsrv 包装为内层原图 URL（幂等）"""
+    if u.lower().startswith(("https://wsrv.nl/?url=", "http://wsrv.nl/?url=")):
+        try:
+            inner = (parse_qs(urlparse(u).query).get("url") or [""])[0]
+            if inner:
+                return inner if inner.startswith(("http://", "https://")) else "https://" + inner
+        except Exception:
+            pass
+    return u
+
+
+def _pg_img_wsrv(orig):
+    return "https://wsrv.nl/?url=" + quote(re.sub(r"^https?://", "", orig), safe="") + "&w=%d&output=jpg&q=70" % _PG_IMG_W
+
+
+def _pg_img_fetch(u):
+    orig = _pg_img_unwrap(u)
+    hd = {"User-Agent": _PG_IMG_UA, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
+    r = urllib.request.urlopen(urllib.request.Request(orig, headers=hd), timeout=8)
+    data = r.read()
+    ct = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    is_img = (ct.startswith("image/") or data[:3] == b"\xff\xd8\xff"
+              or data[:4] == b"\x89PNG" or data[:4] == b"RIFF")
+    if not is_img or not data:
+        raise RuntimeError("not image")
+    if ct == "image/jpeg" and len(data) <= _PG_IMG_DIRECT_MAX:
+        return "image/jpeg", data
+    # WebP / PNG / 超大图 -> wsrv 转 400 宽 jpg，解决 TVBox 不显示 WebP 与大图卡顿
+    try:
+        r2 = urllib.request.urlopen(urllib.request.Request(_pg_img_wsrv(orig), headers=hd), timeout=10)
+        d2 = r2.read()
+        if d2 and d2[:2] == b"\xff\xd8":
+            return "image/jpeg", d2
+    except Exception:
+        pass
+    # 个别图床(如 img.qwapp.top)被 wsrv 策略拒收(400)，回退原图至少保证 200 可显示
+    return (ct or "image/jpeg"), data
+
+
+def _pg_img_cache_get(u):
+    with _PG_IMG_LOCK:
+        v = _PG_IMG_CACHE.get(u)
+        if v is not None:
+            _PG_IMG_CACHE.move_to_end(u)
+        return v
+
+
+def _pg_img_cache_put(u, v):
+    with _PG_IMG_LOCK:
+        _PG_IMG_CACHE[u] = v
+        _PG_IMG_CACHE.move_to_end(u)
+        while len(_PG_IMG_CACHE) > _PG_IMG_CACHE_MAX:
+            _PG_IMG_CACHE.popitem(last=False)
+
+
+def _pg_px_handler():
+    class _H(_PG_BHR):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            try:
+                pr = urlparse(self.path)
+                q = parse_qs(pr.query)
+                if pr.path != "/i" or not q.get("u"):
+                    body = b"xpg img proxy"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                u = base64.urlsafe_b64decode(q["u"][0] + "=" * (-len(q["u"][0]) % 4)).decode("utf-8")
+                hit = _pg_img_cache_get(u)
+                if hit is None:
+                    try:
+                        hit = _pg_img_fetch(u)
+                        _pg_img_cache_put(u, hit)
+                    except Exception:
+                        hit = None
+                if not hit:
+                    self.send_response(302)
+                    self.send_header("Location", _pg_img_wsrv(_pg_img_unwrap(u)))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                ct, data = hit
+                self.send_response(200)
+                self.send_header("Content-Type", ct)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=604800")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception:
+                try:
+                    self.send_response(500)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                except Exception:
+                    pass
+    return _H
+
+
+def _pg_px_start():
+    global _PG_PX_PORT
+    with _PG_PX_LOCK:
+        if _PG_PX_PORT:
+            return _PG_PX_PORT
+        if not _PG_HAS_PX:
+            return 0
+        try:
+            srv = _PG_TTS(("127.0.0.1", 0), _pg_px_handler())
+            srv.daemon_threads = True
+            srv.allow_reuse_address = True
+            _PG_PX_PORT = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+        except Exception:
+            _PG_PX_PORT = 0
+        return _PG_PX_PORT
+
+
+def _pg_img_wrap(url):
+    u = str(url or "").strip()
+    if not u or "127.0.0.1" in u:
+        return u
+    try:
+        p = _pg_px_start()
+        if not p:
+            return u
+        key = base64.urlsafe_b64encode(u.encode("utf-8")).decode("ascii")
+        return "http://127.0.0.1:%d/i?u=%s" % (p, key)
+    except Exception:
+        return u
 
 # ============================================================================
 # [自动补丁] 播放线路按实测分辨率/码率排序：3840 > 1920 > 1280 > 1080 > ...
@@ -1465,6 +1650,122 @@ def _lq_sort(sp, frms, urls):
     order = sorted(range(n), key=lambda i: (keys[i], i))
     return [frms[i] for i in order], [urls[i] for i in order]
 
+# ----------------------------------------------------------------------------
+# 2026-12-26 详情提速重构：详情同步路径零网络探测
+# 旧版 _lq_apply → _lq_sort 在详情返回前同步并发探测 6 条线路，实测「爱奇艺」
+# 线路 playerContent 单独 2.72s，把详情从原始接口 0.43s 拖到 3.22s（总时限 3.5s）。
+# 现改为：① 按「磁盘持久化的实测画质缓存 + 静态线路信誉档位」立即排序，详情零等待；
+# ② 只把未缓存的前 3 条高价值候选交给 daemon 线程后台探测，结果写磁盘缓存
+#    （tempdir/xpg_lq_cache.json，按线路名，TTL 7 天），后续任何剧集直接命中。
+# ----------------------------------------------------------------------------
+_LQ_DISK_CACHE = os.path.join(tempfile.gettempdir(), 'xpg_lq_cache.json')
+_LQ_DISK_TTL = 7 * 86400
+_LQ_DISK_LOCK = threading.Lock()
+_LQ_BG_MIN = 3
+_LQ_BG_DL = 2.0
+# 静态信誉档位（2026-12-26 多条详情实测：zijian/fym 真高码率，Ksvideo/bytedance 常假 4K）
+_LQ_SRC_RANK = (
+    ('zijianm3u8', 3840), ('fym3u8', 3840), ('bfzym3u8', 1920),
+    ('ksvideo', 1280), ('bytedance', 1280),
+)
+
+
+def _lq_disk_load():
+    try:
+        with _LQ_DISK_LOCK:
+            now = time.time()
+            if os.path.exists(_LQ_DISK_CACHE):
+                d = json.load(open(_LQ_DISK_CACHE, encoding='utf-8'))
+                items = d.get('items') or {}
+                if isinstance(items, dict):
+                    return {k: v for k, v in items.items()
+                            if isinstance(v, dict) and now - float(v.get('ts') or 0) < _LQ_DISK_TTL}
+    except Exception:
+        pass
+    return {}
+
+
+_LQ_DISK = _lq_disk_load()
+
+
+def _lq_disk_get(name):
+    return _LQ_DISK.get(str(name or ''))
+
+
+def _lq_disk_put(name, info):
+    try:
+        with _LQ_DISK_LOCK:
+            _LQ_DISK[str(name or '')] = dict(info)
+            tmp = _LQ_DISK_CACHE + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'items': _LQ_DISK}, f)
+            os.replace(tmp, _LQ_DISK_CACHE)
+    except Exception:
+        pass
+
+
+def _lq_static_tier(name):
+    low = str(name or '').lower()
+    for src, tier in _LQ_SRC_RANK:
+        if src in low:
+            return tier
+    # 未知来源按名称档位兜底，无关键词取中性 1920，避免被压到末位
+    return _lq_name_tier(name, True) or 1920
+
+
+def _lq_static_key(name):
+    """越小越靠前：实测缓存 > 静态信誉档位 > 名称原始档位（与 _lq_key 同 5 元组口径）"""
+    info = _lq_disk_get(name)
+    if info:
+        return _lq_key(name, info.get('w', 0), info.get('bw', 0),
+                       info.get('bps', 0), info.get('codec', ''), info.get('np', 0))
+    tier = _lq_static_tier(name)
+    try:
+        ti = _LQ_TIERS.index(tier) if tier in _LQ_TIERS else 99
+    except Exception:
+        ti = 99
+    return (0, ti, 1, 0.0, -_lq_name_tier(name, True) / 3840.0)
+
+
+def _lq_bg_probe(sp, frms, urls):
+    """后台探测未缓存的高价值线路，不阻塞详情返回"""
+    try:
+        todo = []
+        for i, name in enumerate(frms):
+            if _lq_disk_get(name) is not None:
+                continue
+            play = (urls[i].split('#')[0].split('$')[-1]).strip()
+            if play:
+                todo.append((i, name, play))
+        todo.sort(key=lambda x: (-_lq_static_tier(x[1]), x[0]))
+        todo = todo[:_LQ_BG_MIN]
+        if not todo:
+            return
+
+        def work():
+            dl = time.time() + _LQ_BG_DL
+            for _i, name, play in todo:
+                if time.time() > dl:
+                    break
+                try:
+                    p = sp.playerContent(name, play, [])
+                    if not isinstance(p, dict) or p.get('parse') != 0:
+                        continue
+                    u = p.get('url') or ''
+                    if not isinstance(u, str) or not u.startswith('http') or '127.0.0.1' in u:
+                        continue
+                    w, bw, bps, cd = _lq_probe(u, p.get('header'))
+                    info = {'w': w, 'bw': bw, 'bps': bps, 'codec': cd, 'np': 0, 'ts': time.time()}
+                    _lq_disk_put(name, info)
+                    _LQ_CACHE[(name, play)] = info
+                except Exception:
+                    continue
+
+        threading.Thread(target=work, daemon=True).start()
+    except Exception:
+        pass
+
+
 def _lq_apply(sp, result):
     if not isinstance(result, dict):
         return result
@@ -1481,9 +1782,12 @@ def _lq_apply(sp, result):
             urls = u.split('$$$')
             if len(frms) != len(urls):
                 continue
-            nf, nu = _lq_sort(sp, frms, urls)
+            order = sorted(range(len(frms)), key=lambda i: (_lq_static_key(frms[i]), i))
+            nf = [frms[i] for i in order]
+            nu = [urls[i] for i in order]
             v['vod_play_from'] = '$$$'.join(nf)
             v['vod_play_url'] = '$$$'.join(nu)
+            _lq_bg_probe(sp, nf, nu)
         except Exception:
             continue
     return result

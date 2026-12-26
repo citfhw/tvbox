@@ -141,7 +141,7 @@ class _net(object):
     post = staticmethod(lambda *a, **k: __import__('requests').post(*a, **k))
     head = staticmethod(lambda *a, **k: __import__('requests').head(*a, **k))
     request = staticmethod(lambda *a, **k: __import__('requests').request(*a, **k))
-HOSTS = ['https://323433ssdfd.top', 'https://duoduosdf12223234334.top', 'https://xds2435u23422342342u.top', 'https://dduotv01.top']
+HOSTS = ['https://323433ssdfd.top', 'https://duoduosdf12223234334.top', 'https://xds2435u23422342342u.top', 'https://dduotv01.top', 'https://dduotv.com']
 HOST = HOSTS[0]
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36'
 F = 'WF-2c064bc5b3400788f31b848849bc3a60f835423ba2dfe69d7ea93974c216e4f2'
@@ -541,7 +541,7 @@ class Spider(Spider):
 
     def _norm(self, v):
         return {'vod_id': v.get('vod_id'), 'vod_name': v.get('vod_name'),
-                'vod_pic': self._https(v.get('vod_pic')), 'vod_remarks': v.get('vod_remarks')}
+                'vod_pic': _pg_img_wrap(self._https(v.get('vod_pic'))), 'vod_remarks': v.get('vod_remarks')}
 
     def _https(self, u):
         """封面归一化（2026-11-10）：明文 http -> https、WebP -> jpg、不可达图床走 wsrv。
@@ -609,7 +609,7 @@ class Spider(Spider):
     def detailContent(self, ids):
         j = self._get('/api.php/web/vod/get_detail', {'vod_id': ids[0]})
         d = (j.get('data') or [{}])[0]
-        v = {'vod_id': d.get('vod_id'), 'vod_name': d.get('vod_name'), 'vod_pic': self._https(d.get('vod_pic')),
+        v = {'vod_id': d.get('vod_id'), 'vod_name': d.get('vod_name'), 'vod_pic': _pg_img_wrap(self._https(d.get('vod_pic'))),
              'type_name': d.get('type_name'), 'vod_year': d.get('vod_year'), 'vod_area': d.get('vod_area'),
              'vod_remarks': d.get('vod_remarks'), 'vod_actor': d.get('vod_actor'), 'vod_director': d.get('vod_director'),
              'vod_content': d.get('vod_content'), 'vod_play_from': d.get('vod_play_from'), 'vod_play_url': d.get('vod_play_url')}
@@ -1071,6 +1071,127 @@ def _lq_sort(sp, frms, urls):
     order = sorted(range(n), key=lambda i: (keys[i], i))
     return [frms[i] for i in order], [urls[i] for i in order]
 
+import json as _lq_json
+import os as _lq_os
+import tempfile as _lq_tempfile
+import threading as _lq_threading
+
+# ----------------------------------------------------------------------------
+# 2026-12-26 详情提速重构：详情同步路径零网络探测
+# 旧版 _lq_apply → _lq_sort 在详情返回前同步并发探测 6 条线路，实测「爱奇艺」
+# 线路 playerContent 单独 2.72s，把详情从原始接口 0.43s 拖到 3.22s（总时限 3.5s）。
+# 现改为：① 按「磁盘持久化的实测画质缓存 + 静态线路信誉档位」立即排序，详情零等待；
+# ② 只把未缓存的前 3 条高价值候选交给 daemon 线程后台探测，结果写磁盘缓存
+#    （tempdir/xpg_lq_cache.json，按线路名，TTL 7 天），后续任何剧集直接命中。
+# ----------------------------------------------------------------------------
+_LQ_DISK_CACHE = _lq_os.path.join(_lq_tempfile.gettempdir(), 'lq_cache_fb1e91ed.json')
+_LQ_DISK_TTL = 7 * 86400
+_LQ_DISK_LOCK = _lq_threading.Lock()
+_LQ_BG_MIN = 3
+_LQ_BG_DL = 2.0
+# 静态信誉档位（2026-12-26 多条详情实测：zijian/fym 真高码率，Ksvideo/bytedance 常假 4K）
+_LQ_SRC_RANK = (
+    ('zijianm3u8', 3840), ('fym3u8', 3840), ('bfzym3u8', 1920),
+    ('ksvideo', 1280), ('bytedance', 1280),
+)
+
+
+def _lq_disk_load():
+    try:
+        with _LQ_DISK_LOCK:
+            now = __import__("time").time()
+            if _lq_os.path.exists(_LQ_DISK_CACHE):
+                d = _lq_json.load(open(_LQ_DISK_CACHE, encoding='utf-8'))
+                items = d.get('items') or {}
+                if isinstance(items, dict):
+                    return {k: v for k, v in items.items()
+                            if isinstance(v, dict) and now - float(v.get('ts') or 0) < _LQ_DISK_TTL}
+    except Exception:
+        pass
+    return {}
+
+
+_LQ_DISK = _lq_disk_load()
+
+
+def _lq_disk_get(name):
+    return _LQ_DISK.get(str(name or ''))
+
+
+def _lq_disk_put(name, info):
+    try:
+        with _LQ_DISK_LOCK:
+            _LQ_DISK[str(name or '')] = dict(info)
+            tmp = _LQ_DISK_CACHE + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                _lq_json.dump({'items': _LQ_DISK}, f)
+            _lq_os.replace(tmp, _LQ_DISK_CACHE)
+    except Exception:
+        pass
+
+
+def _lq_static_tier(name):
+    low = str(name or '').lower()
+    for src, tier in _LQ_SRC_RANK:
+        if src in low:
+            return tier
+    # 未知来源按名称档位兜底，无关键词取中性 1920，避免被压到末位
+    return _lq_name_tier(name, True) or 1920
+
+
+def _lq_static_key(name):
+    """越小越靠前：实测缓存 > 静态信誉档位 > 名称原始档位（与 _lq_key 同 5 元组口径）"""
+    info = _lq_disk_get(name)
+    if info:
+        return _lq_key(name, info.get('w', 0), info.get('bw', 0),
+                       info.get('bps', 0), info.get('codec', ''), info.get('np', 0))
+    tier = _lq_static_tier(name)
+    try:
+        ti = _LQ_TIERS.index(tier) if tier in _LQ_TIERS else 99
+    except Exception:
+        ti = 99
+    return (0, ti, 1, 0.0, -_lq_name_tier(name, True) / 3840.0)
+
+
+def _lq_bg_probe(sp, frms, urls):
+    """后台探测未缓存的高价值线路，不阻塞详情返回"""
+    try:
+        todo = []
+        for i, name in enumerate(frms):
+            if _lq_disk_get(name) is not None:
+                continue
+            play = (urls[i].split('#')[0].split('$')[-1]).strip()
+            if play:
+                todo.append((i, name, play))
+        todo.sort(key=lambda x: (-_lq_static_tier(x[1]), x[0]))
+        todo = todo[:_LQ_BG_MIN]
+        if not todo:
+            return
+
+        def work():
+            dl = __import__("time").time() + _LQ_BG_DL
+            for _i, name, play in todo:
+                if __import__("time").time() > dl:
+                    break
+                try:
+                    p = sp.playerContent(name, play, [])
+                    if not isinstance(p, dict) or p.get('parse') != 0:
+                        continue
+                    u = p.get('url') or ''
+                    if not isinstance(u, str) or not u.startswith('http') or '127.0.0.1' in u:
+                        continue
+                    w, bw, bps, cd = _lq_probe(u, p.get('header'))
+                    info = {'w': w, 'bw': bw, 'bps': bps, 'codec': cd, 'np': 0, 'ts': __import__("time").time()}
+                    _lq_disk_put(name, info)
+                    _LQ_CACHE[(name, play)] = info
+                except Exception:
+                    continue
+
+        _lq_threading.Thread(target=work, daemon=True).start()
+    except Exception:
+        pass
+
+
 def _lq_apply(sp, result):
     if not isinstance(result, dict):
         return result
@@ -1087,13 +1208,15 @@ def _lq_apply(sp, result):
             urls = u.split('$$$')
             if len(frms) != len(urls):
                 continue
-            nf, nu = _lq_sort(sp, frms, urls)
+            order = sorted(range(len(frms)), key=lambda i: (_lq_static_key(frms[i]), i))
+            nf = [frms[i] for i in order]
+            nu = [urls[i] for i in order]
             v['vod_play_from'] = '$$$'.join(nf)
             v['vod_play_url'] = '$$$'.join(nu)
+            _lq_bg_probe(sp, nf, nu)
         except Exception:
             continue
     return result
-
 try:
     _lq_orig = Spider.detailContent
 
@@ -1142,3 +1265,166 @@ try:
 except Exception:
     pass
 # ======================= [自动补丁结束] ZJ4K 置顶 =======================
+
+# ----------------------------------------------------------------------------
+# 本地海报代理（大图缩略 + 300 条 LRU，代理异常自动回退原 URL）
+# ----------------------------------------------------------------------------
+import base64 as _pg_b64
+import collections as _pg_collections
+import re as _pg_re
+import threading as _pg_threading
+import urllib.parse as _pg_uparse
+import urllib.request as _pg_ureq
+try:
+    from http.server import BaseHTTPRequestHandler as _PG_BHR
+    from socketserver import ThreadingTCPServer as _PG_TTS
+    _PG_HAS_PX = True
+except Exception:
+    _PG_BHR = object
+    _PG_TTS = None
+    _PG_HAS_PX = False
+
+_PG_IMG_DIRECT_MAX = 262144
+_PG_IMG_W = 400
+_PG_IMG_CACHE = _pg_collections.OrderedDict()
+_PG_IMG_LOCK = _pg_threading.Lock()
+_PG_IMG_CACHE_MAX = 300
+_PG_PX_LOCK = _pg_threading.Lock()
+_PG_PX_PORT = 0
+_PG_IMG_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+
+
+def _pg_img_unwrap(u):
+    if u.lower().startswith(("https://wsrv.nl/?url=", "http://wsrv.nl/?url=")):
+        try:
+            inner = (_pg_uparse.parse_qs(_pg_uparse.urlparse(u).query).get("url") or [""])[0]
+            if inner:
+                return inner if inner.startswith(("http://", "https://")) else "https://" + inner
+        except Exception:
+            pass
+    return u
+
+
+def _pg_img_wsrv(orig):
+    return "https://wsrv.nl/?url=" + _pg_uparse.quote(_pg_re.sub(r"^https?://", "", orig), safe="") + "&w=%d&output=jpg&q=70" % _PG_IMG_W
+
+
+def _pg_img_fetch(u):
+    orig = _pg_img_unwrap(u)
+    hd = {"User-Agent": _PG_IMG_UA, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
+    r = _pg_ureq.urlopen(_pg_ureq.Request(orig, headers=hd), timeout=8)
+    data = r.read()
+    ct = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    is_img = (ct.startswith("image/") or data[:3] == b"\xff\xd8\xff"
+              or data[:4] == b"\x89PNG" or data[:4] == b"RIFF")
+    if not is_img or not data:
+        raise RuntimeError("not image")
+    if ct == "image/jpeg" and len(data) <= _PG_IMG_DIRECT_MAX:
+        return "image/jpeg", data
+    try:
+        r2 = _pg_ureq.urlopen(_pg_ureq.Request(_pg_img_wsrv(orig), headers=hd), timeout=10)
+        d2 = r2.read()
+        if d2 and d2[:2] == b"\xff\xd8":
+            return "image/jpeg", d2
+    except Exception:
+        pass
+    return (ct or "image/jpeg"), data
+
+
+def _pg_img_cache_get(u):
+    with _PG_IMG_LOCK:
+        v = _PG_IMG_CACHE.get(u)
+        if v is not None:
+            _PG_IMG_CACHE.move_to_end(u)
+        return v
+
+
+def _pg_img_cache_put(u, v):
+    with _PG_IMG_LOCK:
+        _PG_IMG_CACHE[u] = v
+        _PG_IMG_CACHE.move_to_end(u)
+        while len(_PG_IMG_CACHE) > _PG_IMG_CACHE_MAX:
+            _PG_IMG_CACHE.popitem(last=False)
+
+
+def _pg_px_handler():
+    class _H(_PG_BHR):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            try:
+                pr = _pg_uparse.urlparse(self.path)
+                q = _pg_uparse.parse_qs(pr.query)
+                if pr.path != "/i" or not q.get("u"):
+                    body = b"img proxy"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                u = _pg_b64.urlsafe_b64decode(q["u"][0] + "=" * (-len(q["u"][0]) % 4)).decode("utf-8")
+                hit = _pg_img_cache_get(u)
+                if hit is None:
+                    try:
+                        hit = _pg_img_fetch(u)
+                        _pg_img_cache_put(u, hit)
+                    except Exception:
+                        hit = None
+                if not hit:
+                    self.send_response(302)
+                    self.send_header("Location", _pg_img_wsrv(_pg_img_unwrap(u)))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                ct, data = hit
+                self.send_response(200)
+                self.send_header("Content-Type", ct)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=604800")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception:
+                try:
+                    self.send_response(500)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                except Exception:
+                    pass
+    return _H
+
+
+def _pg_px_start():
+    global _PG_PX_PORT
+    with _PG_PX_LOCK:
+        if _PG_PX_PORT:
+            return _PG_PX_PORT
+        if not _PG_HAS_PX:
+            return 0
+        try:
+            srv = _PG_TTS(("127.0.0.1", 0), _pg_px_handler())
+            srv.daemon_threads = True
+            srv.allow_reuse_address = True
+            _PG_PX_PORT = srv.server_address[1]
+            _pg_threading.Thread(target=srv.serve_forever, daemon=True).start()
+        except Exception:
+            _PG_PX_PORT = 0
+        return _PG_PX_PORT
+
+
+def _pg_img_wrap(url):
+    u = str(url or "").strip()
+    if not u or "127.0.0.1" in u:
+        return u
+    try:
+        p = _pg_px_start()
+        if not p:
+            return u
+        key = _pg_b64.urlsafe_b64encode(u.encode("utf-8")).decode("ascii")
+        return "http://127.0.0.1:%d/i?u=%s" % (p, key)
+    except Exception:
+        return u

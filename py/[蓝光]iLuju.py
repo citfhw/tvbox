@@ -342,6 +342,10 @@ class Spider(_BaseSpider):
         now = time.time()
         if self._home_cache and now - self._home_cache[0] < 600:
             return self._home_cache[1]
+        _flt_pre = None
+        if filter:
+            import concurrent.futures as _cf
+            _flt_pre = _cf.ThreadPoolExecutor(max_workers=1).submit(self._fetch_filters)
         data = self._json("/api/home", params={"lang": LANG})
         result = {"class": [{"type_id": tid, "type_name": name} for tid, name in CATEGORIES]}
         items = []
@@ -362,11 +366,19 @@ class Spider(_BaseSpider):
             items = [v for v in (self._vod(i) for i in (data2 or {}).get("items", [])) if v]
         result["list"] = items
         if filter:
+            # 并发预取的 facets 先落地缓存，_filters_for 直接命中，避免重复 /api/discover
+            if _flt_pre is not None:
+                try:
+                    _flt_pre.result(timeout=4)
+                except Exception:
+                    pass
             result["filters"] = {tid: self._filters_for(tid) for tid, _ in CATEGORIES}
         self._home_cache = (now, result)
         return result
 
     def homeVideoContent(self):
+        if self._home_cache and time.time() - self._home_cache[0] < 600:
+            return {"list": self._home_cache[1].get("list") or []}
         data = self._json("/api/home", params={"lang": LANG})
         items = []
         if data:
