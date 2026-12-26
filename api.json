@@ -1,5 +1,5 @@
 {
-  "sites_count": 37,
+  "sites_count": 40,
   "wallpaper": "./wallpaper.jpg",
   "logo": "./img/logo.gif",
   "homeLogo": "./img/logo.gif",
@@ -96,6 +96,17 @@
       "timeout": 15
     },
     {
+      "key": "[蓝光]TVB云播_py",
+      "name": "[蓝光]TVB云播",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[蓝光]TVB云播.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
       "key": "[蓝光]爱看片片_py",
       "name": "[蓝光]爱看片片",
       "type": 3,
@@ -103,6 +114,28 @@
       "quickSearch": 1,
       "filterable": 1,
       "api": "./py/[蓝光]爱看片片.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[蓝光]高清点播_py",
+      "name": "[蓝光]高清点播",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[蓝光]高清点播.py",
+      "ext": {},
+      "timeout": 15
+    },
+    {
+      "key": "[蓝光]咕噜咕噜_py",
+      "name": "[蓝光]咕噜咕噜",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[蓝光]咕噜咕噜.py",
       "ext": {},
       "timeout": 15
     },

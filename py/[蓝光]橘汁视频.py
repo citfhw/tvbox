@@ -112,7 +112,6 @@ APP_VNAME = "3.0.2.6"
 ALNUM = string.ascii_letters + string.digits
 
 CATEGORIES = [
-    ("home", "推荐"),
     ("21", "电视剧"),
     ("20", "电影"),
     ("22", "综艺"),
