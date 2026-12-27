@@ -2150,11 +2150,14 @@ def _lq_static_tier(name):
     return _lq_name_tier(name, True) or 1920
 
 
+# 当前机房 IP 下经实测确认无法解出的 2 条线路：pid=43 橘汁TOS4K（咕噜4K-2）、
+# pid=25 小蚂蚁（蚂蚁）。boot 未下发对应解析器，全部已下发解析通道均失败；
+# 站点白名单恢复后后台探测写入实测缓存，会自动覆盖此末位键。
+_LQ_RESTRICTED = ('咕噜4K-2', '蚂蚁')
+
+
 def _lq_static_key(name):
-    """越小越靠前：有实测缓存的线路优先；未缓存时仅「腾讯」官方线静态优先，其余保持原序。
-    实测本站只有「腾讯」免解析直链可播，其余线路(机房 IP 白名单/解析失败)虽名字带
-    4K/VIP 却全部秒失败；按名字排会把唯一可播线路顶到末尾。未缓存其余线路给中性
-    「无实测」末位键，sorted 稳定排序保留站点顺序；后台探测回写缓存后再按实测排序。"""
+    """越小越靠前：有实测缓存的线路优先；未缓存时腾讯官方线优先、实测受限线沉底，其余保持原序。"""
     info = _lq_disk_get(name)
     if info:
         return _lq_key(name, info.get('w', 0), info.get('bw', 0),
@@ -2162,6 +2165,8 @@ def _lq_static_key(name):
                        info.get('np', 0), info.get('dead', 0))
     if '腾讯' in str(name or ''):
         return (0, 0, 1, 0, 0.0, 0.0)
+    if str(name or '') in _LQ_RESTRICTED:
+        return (0, 0, 1, 999, 0.0, 0.0)
     return (0, 0, 1, 99, 0.0, 0.0)
 
 
@@ -2175,7 +2180,7 @@ def _lq_bg_probe(sp, frms, urls):
             play = (urls[i].split('#')[0].split('$')[-1]).strip()
             if play:
                 todo.append((i, name, play))
-        todo.sort(key=lambda x: x[0])   # 按站点原始顺序探测，避免名称猜测把不可用线路顶到前面
+        todo.sort(key=lambda x: (1 if x[1] in _LQ_RESTRICTED else 0, x[0]))  # 实测受限线排末尾，探测预算留给其它线路
         todo = todo[:_LQ_BG_MIN]
         if not todo:
             return
