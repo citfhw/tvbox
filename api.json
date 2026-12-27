@@ -431,17 +431,6 @@
       "timeout": 25
     },
     {
-      "key": "[磁力]电影港_py",
-      "name": "[磁力]电影港",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[磁力]电影港.py",
-      "ext": {},
-      "timeout": 10
-    },
-    {
       "key": "[磁力]荐片_py",
       "name": "[磁力]荐片",
       "type": 3,
@@ -451,6 +440,17 @@
       "api": "./py/[磁力]荐片.py",
       "ext": {},
       "timeout": 15
+    },
+    {
+      "key": "[磁力]电影港_py",
+      "name": "[磁力]电影港",
+      "type": 3,
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "api": "./py/[磁力]电影港.py",
+      "ext": {},
+      "timeout": 10
     }
   ],
   "parses": [
