@@ -751,6 +751,28 @@ def _can_play(tok):
         return True
     return _parser_id(tok) is not None
 
+def _extract_play_url(txt):
+    """从解析站响应提取可播直链，排除图片/占位 URL。"""
+    if not txt:
+        return ""
+    try:
+        data = json.loads(txt)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        for k in ("url", "main_url", "play_url", "playurl", "playUrl", "src", "data"):
+            real = data.get(k)
+            if isinstance(real, str) and real.startswith("http") and not _re.search(
+                    r"\.(jpg|jpeg|png|webp|gif|image)(\?|$)", real, _re.I):
+                return real
+    # 接口直接吐直链（非 JSON）时兜底
+    m = _re.search(r"https?://[^\s\"'<>]+", txt)
+    if m:
+        cand = m.group(0).replace("\\/", "/")
+        if _re.search(r"\.(m3u8|mp4|flv|mkv|php|ts)(\?|$)", cand, _re.I):
+            return cand
+    return ""
+
 class GuluCrypto:
     def __init__(self, base_url=DEFAULT_BASE_URL):
         self.base_url = base_url
@@ -967,23 +989,54 @@ class GuluCrypto:
             txt = _http_get(url, UA_HEADER)
         except Exception:
             return ""
-        if not txt:
+        return _extract_play_url(txt)
+
+    def _parse_via_fallback(self, vid):
+        """目标 pid 未下发/解析失败时，回退并发试 boot 已下发的解析器（机房 IP 白名单兜底）。
+
+        站点 boot 只下发 pid 1~21，而详情线路 token 指向 25/26/38/39/43；
+        手机端 UA/PLATFORM 伪装无法改变下发集合，但这些 token 可被已下发解析器解出。
+        """
+        seen = set()
+        bases = []
+        for pid in sorted(self.parsers):
+            b = self.parser_base(pid)
+            if b and b not in seen:
+                seen.add(b)
+                bases.append((pid, b))
+        if not bases:
             return ""
-        try:
-            data = json.loads(txt)
-        except Exception:
-            data = None
-        if isinstance(data, dict):
-            for k in ("url", "main_url", "play_url", "playurl", "playUrl", "src", "data"):
-                real = data.get(k)
-                if isinstance(real, str) and real.startswith("http"):
-                    return real
-        # 接口直接吐直链（非 JSON）时兜底
-        m = _re.search(r"https?://[^\s\"'<>]+", txt)
-        if m:
-            cand = m.group(0).replace("\\/", "/")
-            if _re.search(r"\.(m3u8|mp4|flv|mkv|php|ts)(\?|$)", cand, _re.I):
-                return cand
+        # 按实测命中率优先，其余保持 boot 下发顺序；同 API 已去重
+        PRIORITY = (14, 21, 4, 7, 12, 9, 11, 19, 3, 13, 1, 2, 6, 20)
+        bases.sort(key=lambda x: (PRIORITY.index(x[0]) if x[0] in PRIORITY else 999, x[0]))
+        import queue as _queue
+        q = _queue.Queue()
+
+        def one(base):
+            try:
+                url = base + urllib.parse.quote(str(vid), safe="")
+                txt = _http_get(url, UA_HEADER, timeout=4)
+                real = _extract_play_url(txt)
+                if real:
+                    q.put(real)
+            except Exception:
+                pass
+            finally:
+                q.put(None)
+
+        for _, b in bases:
+            _th.Thread(target=one, args=(b,), daemon=True).start()
+        end = time.time() + 5
+        left = len(bases)
+        while left > 0 and time.time() < end:
+            try:
+                item = q.get(timeout=max(0.05, end - time.time()))
+            except Exception:
+                break
+            if item is None:
+                left -= 1
+                continue
+            return item
         return ""
 
     def _parse_custom(self, api_url):
@@ -1010,8 +1063,12 @@ class GuluCrypto:
         pid_by_tok = _parser_id(vid)
         if pid_by_tok:
             real = self._parse_via(pid_by_tok, vid)
+            src = "parser"
+            if not real:
+                real = self._parse_via_fallback(vid)
+                src = "parser_fallback"
             if real:
-                return {"parse": 0, "url": _fix_quality(real), "header": UA_HEADER, "from": "parser"}
+                return {"parse": 0, "url": _fix_quality(real), "header": UA_HEADER, "from": src}
             if vid.startswith("http") and re.search(r"\.(m3u8|mp4|flv|mkv|php)(\?|$)", vid, re.I):
                 return {"parse": 0, "url": _fix_quality(vid), "header": UA_HEADER, "from": "fallback_direct"}
             return {"parse": 0, "url": "", "header": UA_HEADER, "msg": "Parse Failed (可能是机房IP白名单，手机端可播)"}
@@ -1024,6 +1081,9 @@ class GuluCrypto:
                 real = self._parse_custom(api_url)
                 if real:
                     return {"parse": 0, "url": _fix_quality(real), "header": UA_HEADER, "from": "custom"}
+            real = self._parse_via_fallback(vid)
+            if real:
+                return {"parse": 0, "url": _fix_quality(real), "header": UA_HEADER, "from": "parser_fallback"}
             return {"parse": 0, "url": "", "header": UA_HEADER, "msg": "无解析途径"}
 
         raw_flag = str(flag or "").strip()
