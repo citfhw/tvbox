@@ -1,5 +1,5 @@
 {
-  "sites_count": 39,
+  "sites_count": 38,
   "wallpaper": "./wallpaper.jpg",
   "logo": "./img/logo.gif",
   "homeLogo": "./img/logo.gif",
@@ -125,17 +125,6 @@
       "quickSearch": 1,
       "filterable": 1,
       "api": "./py/[蓝光]咕噜咕噜.py",
-      "ext": {},
-      "timeout": 15
-    },
-    {
-      "key": "[蓝光]高清点播_py",
-      "name": "[蓝光]高清点播",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[蓝光]高清点播.py",
       "ext": {},
       "timeout": 15
     },
