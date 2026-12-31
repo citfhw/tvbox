@@ -1,5 +1,5 @@
 {
-  "sites_count": 7,
+  "sites_count": 6,
   "spider": "",
   "sites": [
     {
@@ -33,7 +33,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "广告检测：仅源片字幕组片头卡/三立台标；整片复检未完成（CDN 暂不可达 2026-12-31）"
+      "comment": "广告检测：干净（整片 15s 扫描 185 帧：《反常的世界》46 分钟仅片头字幕组卡/片名卡/片尾演职员表，无广告/水印；另 2 样本×8 点抽帧亦无广告。注：xgplay17/13 新线路分片 404/401 不可播，xgplay20 线路正常）"
     },
     {
       "key": "cms_chunjing",
@@ -45,17 +45,6 @@
       "filterable": 1,
       "timeout": 20,
       "comment": "广告检测：干净（整片 15s 扫描 36 帧）"
-    },
-    {
-      "key": "cms_dytt",
-      "name": "电影天堂",
-      "type": 1,
-      "api": "https://api.dyttcj.com/api.php/provide/vod",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "新域 https://dyttzyw.com/api.php/provide/vod/；广告检测：干净（原 2 样本×8 帧）；整片复检未完成（CDN 暂不可达 2026-12-31）"
     },
     {
       "key": "cms_yimeng",
