@@ -1,5 +1,5 @@
 {
-  "sites_count": 38,
+  "sites_count": 37,
   "wallpaper": "./wallpaper.jpg",
   "logo": "./img/logo.gif",
   "homeLogo": "./img/logo.gif",
@@ -227,17 +227,6 @@
       "api": "./py/[高清]片库.py",
       "ext": {},
       "timeout": 15
-    },
-    {
-      "key": "[高清]网飞猫_py",
-      "name": "[高清]网飞猫",
-      "type": 3,
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "api": "./py/[高清]网飞猫.py",
-      "ext": {},
-      "timeout": 25
     },
     {
       "key": "[高清]共青春_py",
