@@ -192,6 +192,16 @@
       "enabled": 0
     },
     {
+      "key": "瓜子影视",
+      "name": "瓜子影视",
+      "type": 3,
+      "api": "./js/瓜子影视.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
       "key": "共青春",
       "name": "共青春",
       "type": 3,
@@ -232,6 +242,16 @@
       "ext": ""
     },
     {
+      "key": "奈飞工厂",
+      "name": "奈飞工厂",
+      "type": 3,
+      "api": "./js/奈飞工厂.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
       "key": "两个BT影视",
       "name": "两个BT影视",
       "type": 3,
@@ -252,30 +272,10 @@
       "ext": ""
     },
     {
-      "key": "奈飞工厂",
-      "name": "奈飞工厂",
-      "type": 3,
-      "api": "./js/奈飞工厂.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
       "key": "人人视频",
       "name": "人人视频",
       "type": 3,
       "api": "./js/人人视频.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "瓜子影视",
-      "name": "瓜子影视",
-      "type": 3,
-      "api": "./js/瓜子影视.js",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,

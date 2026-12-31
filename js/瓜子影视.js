@@ -485,8 +485,8 @@ function gzNormPic(url) {
     var tail = u.split('://')[1];
     if (tail.indexOf('/') < 0 || !tail.split('/').slice(1).join('/').replace(/^\/+|\/+$/g, '')) return '';
     var low = u.toLowerCase();
-    if (low.indexOf('wsrv.nl/?') >= 0 || low.indexOf('wesrv.nl/?') >= 0 || low.indexOf('x-oss-process=') >= 0) return u;
-    if (low.indexOf('.webp') < 0 && low.indexOf('fmt=webp') < 0) return u;
+    if (low.indexOf('wsrv.nl/?') >= 0 || low.indexOf('weserv.nl/?') >= 0 || low.indexOf('x-oss-process=') >= 0) return u;
+    // 图源主机（images.67c6c7a.com 等）国内多数网络 TLS 握手失败/超时，全部经 wsrv.nl 转发出图
     return 'https://wsrv.nl/?url=' + encodeURIComponent(u.replace(/^https?:\/\//, '')) + '&output=jpg';
 }
 function gzImg(pic) {

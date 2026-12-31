@@ -48,10 +48,11 @@ function nfPostApi(data, host, timeout) {
   }).catch(function () { return null; });
 }
 
-// 探活：必须打 POST 业务接口，code==1 且有数据才算活（首页 200 会被跳转壳/停用通知页骗过）
+// 探活：必须打 POST 业务接口，返回响应体（code==1 且有数据才算活；首页 200 会被跳转壳/停用通知页骗过）
 async function nfProbe(host) {
-  var j = await nfPostApi({ type: '1', page: '1' }, host, 8);
-  return !!(j && Number(j.code) === 1 && (j.list || []).length > 0);
+  try {
+    return await nfPostApi({ type: '1', page: '1' }, host, 8);
+  } catch (e) { return null; }
 }
 
 // 发布页抓域名池：「回家主地址」块优先，「防走失地址」备用；只收 netflixgc/nfgc 牌子
@@ -88,40 +89,73 @@ async function nfNavHosts() {
   return hosts;
 }
 
-// 导航池 → 每域补裸域变体（www 是 301 壳，真服务在裸域）→ 静态兜底
+// 导航池 → 域名池：裸域优先、www 变体置尾（实测 www.* 全部是 301 壳，探活只烧超时）；
+// 导航池新域名与静态池均补裸域变体
 async function nfCandidates() {
-  var out = [], seen = {};
+  var bare = [], www = [], seen = {};
   function add(u) {
-    if (u && !seen[u]) { seen[u] = 1; out.push(u); }
-    var bare = String(u || '').replace(/^(https?:\/\/)www\./i, '$1');
-    if (bare && !seen[bare]) { seen[bare] = 1; out.push(bare); }
+    u = String(u || '').trim().replace(/\/+$/, '');
+    if (!u || seen[u]) return;
+    seen[u] = 1;
+    if (/^https?:\/\/www\./i.test(u)) www.push(u); else bare.push(u);
   }
   var nav = await nfNavHosts();
-  for (var i = 0; i < nav.length; i++) add(nav[i]);
-  for (var j = 0; j < NF_STATIC_HOSTS.length; j++) add(NF_STATIC_HOSTS[j]);
-  return out;
+  var all = nav.concat(NF_STATIC_HOSTS);
+  for (var j = 0; j < all.length; j++) add(all[j]);
+  for (var k = 0; k < all.length; k++) {
+    add(String(all[k]).replace(/^(https?:\/\/)www\./i, '$1'));
+  }
+  return bare.concat(www);
 }
 
-// 主域优先：并发探活全部候选，但按候选顺序取第一个活的（不搞谁先返回谁赢）
+// 主域优先：并发探活全部候选，按候选顺序取第一个活的（前面的结论出来才轮到后面判，
+// 首个活域确认后不再等尾部死域的 8s 超时）；探活响应即 type=1 首页列表，缓存复用。
 var NF_HOST_READY = false;
+var NF_BOOT = { host: '', j: null };   // 探活命中域 + /ds_api/vod type=1 page=1 响应
 async function nfEnsureHost() {
   if (NF_HOST_READY && NF_HOST) return NF_HOST;
   var cands = await nfCandidates();
   if (!cands.length) return NF_HOST;
-  var probes = [];
-  for (var i = 0; i < cands.length; i++) {
-    probes.push(nfProbe(cands[i]).catch(function () { return false; }));
+  var settled = new Array(cands.length).fill(false);
+  var js = new Array(cands.length).fill(null);
+  var probes = cands.map(function (c, i) {
+    return nfProbe(c).then(function (j) {
+      settled[i] = !!(j && Number(j.code) === 1 && (j.list || []).length > 0);
+      js[i] = settled[i] ? j : null;
+      return null;
+    }).catch(function () { settled[i] = false; return null; });
+  });
+  function pick(i) {
+    if (i >= cands.length) return Promise.resolve(null);
+    return probes[i].then(function () {
+      if (settled[i]) { NF_BOOT.host = cands[i]; NF_BOOT.j = js[i]; return cands[i]; }
+      return pick(i + 1);
+    });
   }
-  var results = await Promise.all(probes);
-  for (var k = 0; k < cands.length; k++) {
-    if (results[k]) {
-      NF_HOST = cands[k];
-      break;
-    }
-  }
-  if (!NF_HOST) NF_HOST = cands[0];   // 全挂时兜底主域
+  NF_HOST = (await pick(0)) || cands[0];   // 全挂时兜底主域
   NF_HOST_READY = true;
   return NF_HOST;
+}
+
+// 首页推荐卡片（type=1 page=1）：探活已抓过的响应直接转换，避免重复请求
+function nfBootCards() {
+  var j = NF_BOOT.j, host = NF_BOOT.host;
+  if (!j || NF_HOST_READY === false) return null;
+  if (host && host !== NF_HOST) return null;
+  var vods = [], seen = {};
+  var list = j.list || [];
+  for (var k = 0; k < list.length; k++) {
+    var v = list[k];
+    var vid = String(v.vod_id == null ? '' : v.vod_id);
+    if (!vid || seen[vid]) continue;
+    seen[vid] = 1;
+    var tag = String(v.vod_tag || '').replace(/<[^>]+>/g, '').trim();
+    var score = String(v.vod_score == null ? '' : v.vod_score).trim();
+    var remark = tag;
+    if (score) remark = (remark ? remark + ' ' : '') + score + '分';
+    vods.push(nfCard(vid, v.vod_name, v.vod_pic, remark));
+  }
+  return vods;
 }
 
 // 封面归一：解开 image.baidu.com 图片代理（返回 0 字节），相对地址补绝对
@@ -199,28 +233,46 @@ async function nfFilters(tid) {
   return groups;
 }
 
+// 全分类筛选：24h 内存缓存（筛选选项极少变动），home 冷启动只抓一次
+var NF_FILTERS_CACHE = { ts: 0, fmap: null };
+async function nfFiltersAll() {
+  var now = Date.now();
+  if (NF_FILTERS_CACHE.fmap && (now - NF_FILTERS_CACHE.ts) < 86400000) {
+    return NF_FILTERS_CACHE.fmap;
+  }
+  var fmap = {};
+  await Promise.all(NF_CATS.map(function (c) {
+    return nfFilters(c.type_id).then(function (fs) { fmap[c.type_id] = fs; }).catch(function () { });
+  }));
+  var has = false;
+  for (var k in fmap) if (fmap[k]) { has = true; break; }
+  if (has) {
+    NF_FILTERS_CACHE.ts = now;
+    NF_FILTERS_CACHE.fmap = fmap;
+  }
+  return has ? fmap : null;
+}
+
 async function nfHome(filter) {
   var result = { class: NF_CATS, list: [] };
   try {
     await nfEnsureHost();
-    var vods = (await nfApiVod('1', 1))[0];
-    result.list = vods.slice(0, 20);
+    var boot = NF_HOST_READY ? nfBootCards() : null;
+    var pVods = boot && boot.length ? Promise.resolve(boot)
+      : nfApiVod('1', 1).then(function (r) { return r[0]; }).catch(function () { return []; });
+    var pFilters = filter ? nfFiltersAll() : Promise.resolve(null);
+    var rs = await Promise.all([pVods, pFilters]);
+    result.list = (rs[0] || []).slice(0, 20);
+    if (rs[1]) result.filters = rs[1];
   } catch (e) { /* ignore */ }
-  if (filter) {
-    var fmap = {};
-    await Promise.all(NF_CATS.map(function (c) {
-      return nfFilters(c.type_id).then(function (fs) { fmap[c.type_id] = fs; }).catch(function () { });
-    }));
-    var has = false;
-    for (var k in fmap) if (fmap[k]) { has = true; break; }
-    if (has) result.filters = fmap;
-  }
   return JSON.stringify(result);
 }
 
 async function nfHomeVod() {
   try {
     await nfEnsureHost();
+    var boot = NF_HOST_READY ? nfBootCards() : null;
+    if (boot && boot.length) return JSON.stringify({ list: boot.slice(0, 20) });
     var vods = (await nfApiVod('1', 1))[0];
     return JSON.stringify({ list: vods.slice(0, 20) });
   } catch (e) {
