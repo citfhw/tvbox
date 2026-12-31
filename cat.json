@@ -1,10 +1,50 @@
 {
   "sites": [
     {
-      "key": "奶酪",
-      "name": "奶酪",
+      "key": "豆瓣",
+      "name": "豆瓣",
       "type": 3,
-      "api": "./js/奶酪.js",
+      "api": "./js/豆瓣.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "热播",
+      "name": "热播",
+      "type": 3,
+      "api": "./js/热播.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "农民影视",
+      "name": "农民影视",
+      "type": 3,
+      "api": "./js/农民影视.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "聚合短剧",
+      "name": "聚合短剧",
+      "type": 3,
+      "api": "./js/聚合短剧.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "哔哩哔哩",
+      "name": "哔哩哔哩",
+      "type": 3,
+      "api": "./js/哔哩哔哩.js",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
@@ -21,10 +61,10 @@
       "ext": ""
     },
     {
-      "key": "光影",
-      "name": "光影",
+      "key": "ppnix",
+      "name": "PPnix影视",
       "type": 3,
-      "api": "./js/光影.js",
+      "api": "./js/ppnix.js",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
@@ -41,10 +81,10 @@
       "ext": ""
     },
     {
-      "key": "爱撸剧",
-      "name": "爱撸剧",
+      "key": "金牌",
+      "name": "金牌",
       "type": 3,
-      "api": "./js/爱撸剧.js",
+      "api": "./js/金牌.js",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
@@ -55,6 +95,86 @@
       "name": "懂片帝",
       "type": 3,
       "api": "./js/懂片帝.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "看看鸭",
+      "name": "看看鸭",
+      "type": 3,
+      "api": "./js/看看鸭.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "奶酪",
+      "name": "奶酪",
+      "type": 3,
+      "api": "./js/奶酪.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "4kvm在线影视",
+      "name": "4kvm在线影视",
+      "type": 3,
+      "api": "./js/4kvm在线影视.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "豆花",
+      "name": "豆花",
+      "type": 3,
+      "api": "./js/豆花.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "TVB云播",
+      "name": "TVB云播",
+      "type": 3,
+      "api": "./js/TVB云播.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "光影",
+      "name": "光影",
+      "type": 3,
+      "api": "./js/光影.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "荐片",
+      "name": "荐片",
+      "type": 3,
+      "api": "./js/荐片.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "片库",
+      "name": "片库",
+      "type": 3,
+      "api": "./js/片库.js",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
@@ -72,70 +192,20 @@
       "enabled": 0
     },
     {
-      "key": "豆花",
-      "name": "豆花",
+      "key": "共青春",
+      "name": "共青春",
       "type": 3,
-      "api": "./js/豆花.js",
+      "api": "./js/共青春.js",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
       "ext": ""
     },
     {
-      "key": "看看鸭",
-      "name": "看看鸭",
+      "key": "爱看片片",
+      "name": "爱看片片",
       "type": 3,
-      "api": "./js/看看鸭.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "金牌",
-      "name": "金牌",
-      "type": 3,
-      "api": "./js/金牌.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "片库",
-      "name": "片库",
-      "type": 3,
-      "api": "./js/片库.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "哔哩哔哩",
-      "name": "哔哩哔哩",
-      "type": 3,
-      "api": "./js/哔哩哔哩.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "聚合短剧",
-      "name": "聚合短剧",
-      "type": 3,
-      "api": "./js/聚合短剧.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "两个BT影视",
-      "name": "两个BT影视",
-      "type": 3,
-      "api": "./js/两个BT影视.js",
+      "api": "./js/爱看片片.js",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
@@ -162,6 +232,26 @@
       "ext": ""
     },
     {
+      "key": "两个BT影视",
+      "name": "两个BT影视",
+      "type": 3,
+      "api": "./js/两个BT影视.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
+      "key": "爱撸剧",
+      "name": "爱撸剧",
+      "type": 3,
+      "api": "./js/爱撸剧.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+    },
+    {
       "key": "奈飞工厂",
       "name": "奈飞工厂",
       "type": 3,
@@ -172,100 +262,10 @@
       "ext": ""
     },
     {
-      "key": "农民影视",
-      "name": "农民影视",
-      "type": 3,
-      "api": "./js/农民影视.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "共青春",
-      "name": "共青春",
-      "type": 3,
-      "api": "./js/共青春.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "爱看片片",
-      "name": "爱看片片",
-      "type": 3,
-      "api": "./js/爱看片片.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
       "key": "人人视频",
       "name": "人人视频",
       "type": 3,
       "api": "./js/人人视频.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "4kvm在线影视",
-      "name": "4kvm在线影视",
-      "type": 3,
-      "api": "./js/4kvm在线影视.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "荐片",
-      "name": "荐片",
-      "type": 3,
-      "api": "./js/荐片.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "豆瓣",
-      "name": "豆瓣",
-      "type": 3,
-      "api": "./js/豆瓣.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "TVB云播",
-      "name": "TVB云播",
-      "type": 3,
-      "api": "./js/TVB云播.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "热播",
-      "name": "热播",
-      "type": 3,
-      "api": "./js/热播.js",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "ext": ""
-    },
-    {
-      "key": "ppnix",
-      "name": "PPnix影视",
-      "type": 3,
-      "api": "./js/ppnix.js",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
