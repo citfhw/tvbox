@@ -1,18 +1,7 @@
 {
-  "sites_count": 36,
+  "sites_count": 12,
   "spider": "",
   "sites": [
-    {
-      "key": "cms_lajiao",
-      "name": "辣椒资源",
-      "type": 1,
-      "api": "http://api.11bat.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "仅 http 可用；镜像 https://www.lajiaozy18.com/api.php/provide/vod/"
-    },
     {
       "key": "cms_jianan",
       "name": "建安影视",
@@ -22,7 +11,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "http 直连 IP"
+      "comment": "http 直连 IP；广告检测：外链正版平台（腾讯/优酷/爱奇艺页面，非自托管流，带平台贴片广告）"
     },
     {
       "key": "cms_ffzy",
@@ -33,7 +22,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "镜像 https://api.ffzyapi.com/api.php/provide/vod/"
+      "comment": "镜像 https://api.ffzyapi.com/api.php/provide/vod/；广告检测：干净，仅源片 TVBS 台标/节目字卡"
     },
     {
       "key": "cms_xiguazy",
@@ -43,17 +32,8 @@
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_huya",
-      "name": "虎牙资源",
-      "type": 1,
-      "api": "https://www.huyaapi.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
+      "timeout": 20,
+      "comment": "广告检测：干净，仅源片字幕组片头卡/三立台标"
     },
     {
       "key": "cms_juliang",
@@ -64,89 +44,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "路径无 api.php；库最大（72 类）"
-    },
-    {
-      "key": "cms_guangsu",
-      "name": "光速资源",
-      "type": 1,
-      "api": "https://api.guangsuapi.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_hongniu",
-      "name": "红牛资源",
-      "type": 1,
-      "api": "https://www.hongniuzy2.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_jinying",
-      "name": "金鹰资源",
-      "type": 1,
-      "api": "https://jyzyapi.com/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "镜像 https://jinyingzy.com/provide/vod/"
-    },
-    {
-      "key": "cms_155zy",
-      "name": "155资源",
-      "type": 1,
-      "api": "https://155api.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_youzhi",
-      "name": "优质采集",
-      "type": 1,
-      "api": "https://api.yyzy-tv.vip/inc/apijson.php",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "非标准路径"
-    },
-    {
-      "key": "cms_jisu",
-      "name": "极速采集",
-      "type": 1,
-      "api": "https://jszyapicj.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_uku",
-      "name": "尤酷资源",
-      "type": 1,
-      "api": "https://api.ukuapi88.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_huohu",
-      "name": "火狐资源",
-      "type": 1,
-      "api": "https://hhzyapi.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
+      "comment": "路径无 api.php；库最大（72 类）；广告检测：干净"
     },
     {
       "key": "cms_jumao",
@@ -156,49 +54,8 @@
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_wujin",
-      "name": "无尽资源",
-      "type": 1,
-      "api": "https://api.wujinapi.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
       "timeout": 20,
-      "comment": "镜像 https://api.wujinapi.net/api.php/provide/vod/ · https://api.wujinapi.me/api.php/provide/vod/"
-    },
-    {
-      "key": "cms_yaya",
-      "name": "鸭鸭影视",
-      "type": 1,
-      "api": "https://cj.yayazy.net/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_niuniu",
-      "name": "牛牛采集",
-      "type": 1,
-      "api": "https://api.niuniuzy.me/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_360zy",
-      "name": "360资源",
-      "type": 1,
-      "api": "https://360zy.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "镜像 https://360zyzz.com/api.php/provide/vod/ · https://360zy5.com/api.php/provide/vod/"
+      "comment": "广告检测：仅日剧字幕组水印，无博彩广告"
     },
     {
       "key": "cms_baofeng",
@@ -208,7 +65,8 @@
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "timeout": 20
+      "timeout": 20,
+      "comment": "广告检测：仅节目台标/小红书水印，无博彩广告"
     },
     {
       "key": "cms_zuida",
@@ -218,49 +76,8 @@
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_yinghua",
-      "name": "樱花资源",
-      "type": 1,
-      "api": "https://yhzy.cc/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_tianya",
-      "name": "天涯影视",
-      "type": 1,
-      "api": "https://tyyszy.com/api.php/provide/vod",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
       "timeout": 20,
-      "comment": "新域 https://tyyszyapi.com/api.php/provide/vod/"
-    },
-    {
-      "key": "cms_modu",
-      "name": "魔都资源",
-      "type": 1,
-      "api": "https://caiji.moduapi.cc/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "镜像 https://www.mdzyapi.com/api.php/provide/vod/"
-    },
-    {
-      "key": "cms_shandian",
-      "name": "闪电资源",
-      "type": 1,
-      "api": "https://sdzyapi.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
+      "comment": "广告检测：干净"
     },
     {
       "key": "cms_chunjing",
@@ -270,7 +87,8 @@
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "timeout": 20
+      "timeout": 20,
+      "comment": "广告检测：干净"
     },
     {
       "key": "cms_dytt",
@@ -281,37 +99,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "新域 https://dyttzyw.com/api.php/provide/vod/"
-    },
-    {
-      "key": "cms_subo",
-      "name": "速播资源",
-      "type": 1,
-      "api": "https://subocj.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_dazhong",
-      "name": "大众影视",
-      "type": 1,
-      "api": "https://cdn.dzzyapi.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_ok",
-      "name": "OK影视",
-      "type": 1,
-      "api": "https://api.okzyw.net/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
+      "comment": "新域 https://dyttzyw.com/api.php/provide/vod/；广告检测：干净"
     },
     {
       "key": "cms_liangzi",
@@ -321,7 +109,8 @@
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
-      "timeout": 20
+      "timeout": 20,
+      "comment": "广告检测：干净"
     },
     {
       "key": "cms_yimeng",
@@ -332,38 +121,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "偏慢"
-    },
-    {
-      "key": "cms_iqiyi",
-      "name": "爱奇艺资源",
-      "type": 1,
-      "api": "https://iqiyizyapi.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_baidu",
-      "name": "百度采集",
-      "type": 1,
-      "api": "https://api.apibdzy.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20
-    },
-    {
-      "key": "cms_xkyk",
-      "name": "星光4K",
-      "type": 1,
-      "api": "https://xkykmovie.com/api/maccms",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "非标准路径；库小（4 类/40 条）"
+      "comment": "偏慢；广告检测：外链正版平台（腾讯/B站页面，非自托管流）"
     },
     {
       "key": "cms_xin4k",
@@ -374,7 +132,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "仅 http 可用；库小（4 类/178 条）"
+      "comment": "仅 http 可用；库小（4 类/178 条）；广告检测：干净（直链仅查头部帧）"
     }
   ],
   "parses": [
