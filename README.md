@@ -1,6 +1,7 @@
 # tvbox
 
-TVBox / FongMi 影视配置仓库。`api.json` 为入口配置，`py/` 下为 Python 站点源（需支持 Python 源的壳，如 OK影视 / FongMi 系）。
+TVBox / FongMi 影视配置仓库。`api.json` 为入口配置，`py/` 下为 Python 站点源（需支持 Python 源的壳，如 OK影视 / FongMi 系）；
+`csm.json` 为纯 CMS 采集接口配置（36 家苹果 CMS `type=1` 站点，无蜘蛛、无相对引用，TVBox / FongMi / OK影视 / Marco Movie / 修狗TV / Panda 通用）。
 本仓库由本地 `ghsync.py` 增量同步维护。
 
 ## 导入（国内网络优先用代理线路）
