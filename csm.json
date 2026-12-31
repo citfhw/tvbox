@@ -1,5 +1,5 @@
 {
-  "sites_count": 12,
+  "sites_count": 7,
   "spider": "",
   "sites": [
     {
@@ -22,7 +22,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "镜像 https://api.ffzyapi.com/api.php/provide/vod/；广告检测：干净，仅源片 TVBS 台标/节目字卡"
+      "comment": "镜像 https://api.ffzyapi.com/api.php/provide/vod/；广告检测：整片 15s 扫描 188 帧，仅源片 TVBS 台标/节目字卡/壹之秀水印，无博彩广告"
     },
     {
       "key": "cms_xiguazy",
@@ -33,51 +33,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "广告检测：干净，仅源片字幕组片头卡/三立台标"
-    },
-    {
-      "key": "cms_juliang",
-      "name": "巨量采集",
-      "type": 1,
-      "api": "https://api.juliang.live/api/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "路径无 api.php；库最大（72 类）；广告检测：干净"
-    },
-    {
-      "key": "cms_jumao",
-      "name": "橘猫影视",
-      "type": 1,
-      "api": "https://www.zitv.cc/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "广告检测：仅日剧字幕组水印，无博彩广告"
-    },
-    {
-      "key": "cms_baofeng",
-      "name": "暴风资源",
-      "type": 1,
-      "api": "https://apibfzy.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "广告检测：仅节目台标/小红书水印，无博彩广告"
-    },
-    {
-      "key": "cms_zuida",
-      "name": "最大资源",
-      "type": 1,
-      "api": "https://api.zuidapi.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "广告检测：干净"
+      "comment": "广告检测：仅源片字幕组片头卡/三立台标；整片复检未完成（CDN 暂不可达 2026-12-31）"
     },
     {
       "key": "cms_chunjing",
@@ -88,7 +44,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "广告检测：干净"
+      "comment": "广告检测：干净（整片 15s 扫描 36 帧）"
     },
     {
       "key": "cms_dytt",
@@ -99,18 +55,7 @@
       "quickSearch": 1,
       "filterable": 1,
       "timeout": 20,
-      "comment": "新域 https://dyttzyw.com/api.php/provide/vod/；广告检测：干净"
-    },
-    {
-      "key": "cms_liangzi",
-      "name": "量子资源",
-      "type": 1,
-      "api": "https://lzzyapi.com/api.php/provide/vod/",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 20,
-      "comment": "广告检测：干净"
+      "comment": "新域 https://dyttzyw.com/api.php/provide/vod/；广告检测：干净（原 2 样本×8 帧）；整片复检未完成（CDN 暂不可达 2026-12-31）"
     },
     {
       "key": "cms_yimeng",
