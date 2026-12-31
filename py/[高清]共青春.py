@@ -114,7 +114,7 @@ def _bili_json(fetch, url, ref):
     try:
         r = fetch(url, headers={"User-Agent": _BILI_UA, "Referer": ref,
                                 "Accept": "application/json, text/plain, */*"},
-                  timeout=15000)
+                  timeout=15)
         t = r.text if hasattr(r, 'text') else str(r)
         return json.loads(t)
     except Exception:
@@ -589,7 +589,7 @@ class Spider(Spider):
             if _br:
                 return _br
         try:
-            r = self.fetch(url, headers={"User-Agent": UA}, timeout=30000)
+            r = self.fetch(url, headers={"User-Agent": UA}, timeout=30)
             h = r.text if hasattr(r, 'text') else str(r)
         except:
             return {"url": ""}

@@ -295,7 +295,6 @@ class Spider(BaseSpider):
                     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
                     'Accept-Encoding': 'gzip, deflate',
-                    'Connection': 'keep-alive',
                 }
                 # ★ Referer 不再"可选"：缺省补站点首页，避免被当爬虫挑战
                 hd['Referer'] = referer or ('%s/%s/' % (HOST, LANG))
@@ -363,7 +362,6 @@ class Spider(BaseSpider):
                     'Accept': '*/*',
                     'Accept-Language': 'zh-CN,zh;q=0.9',
                     'Accept-Encoding': 'identity',   # 二进制不要压缩
-                    'Connection': 'keep-alive',
                 }
                 hd['Referer'] = referer or ('%s/%s/' % (HOST, LANG))
                 r = self.s.get(url, headers=hd, timeout=TIMEOUT, allow_redirects=True)
@@ -1127,7 +1125,7 @@ class Spider(BaseSpider):
                 s = requests.Session()
                 s.headers.update({'User-Agent': UA, 'Accept': '*/*',
                                   'Accept-Encoding': 'identity',
-                                  'Connection': 'keep-alive'})
+                                  })
                 pool.put(s)
             self._segp = pool
         return pool
@@ -1165,7 +1163,7 @@ class Spider(BaseSpider):
                     ns = requests.Session()
                     ns.headers.update({'User-Agent': UA, 'Accept': '*/*',
                                        'Accept-Encoding': 'identity',
-                                       'Connection': 'keep-alive'})
+                                       })
                     pool.put(ns)
                 except Exception:
                     pass

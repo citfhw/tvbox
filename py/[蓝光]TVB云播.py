@@ -231,7 +231,6 @@ class Spider(Spider):
             "App-Os-Type": "android",
             "App-Version-Code": "585",
             "Accept-Encoding": "gzip",
-            "Connection": "Keep-Alive",
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         }
         self.init_data = {}

@@ -953,7 +953,7 @@ class Spider(_BaseSpider):
     _DECOY_HOSTS = ("wanglaoshi.xn--fiqs8s",)
     _UA_PROBE_TTL = 1800
     _PROXY_OK_TTL = 600
-    _PROXY_BAD_TTL = 10
+    _PROXY_BAD_TTL = 60
     _PROXY_CANDIDATE_PORTS = (9978, 9979, 9980, 9999, 8964, 8965)
     _EMBEDDED_PROXY_HOST = "127.0.0.1"
 
@@ -977,6 +977,7 @@ class Spider(_BaseSpider):
         self._renew_at = 0
         self._auth_lock = threading.Lock()
         self._cache = {}
+        self._resolve_cache = {}
         self._nav_cache = None
         self._uri_lines = {}
         self.proxy_str = ""
@@ -2063,6 +2064,15 @@ class Spider(_BaseSpider):
             fl = _clean_str(flag)
             m = re.search(r"-(\d{3,4})$", fl)
             params["resolution"] = m.group(1) if m else fl
+        # 同一集重复播放/来回切换时免重复请求 showOne(实测单次 ~0.74s)，短 TTL 缓存
+        ck = None
+        try:
+            ck = (raw, params.get("resolution", ""))
+            ent = self._resolve_cache.get(ck)
+            if ent and ent[1] > time.time():
+                return ent[0]
+        except Exception:
+            ck = None
         data = self._api("/App/Resource/VurlDetail/showOne", params, 0)
         if not isinstance(data, dict):
             return ""
@@ -2076,6 +2086,13 @@ class Spider(_BaseSpider):
                 u2 = _clean_str(data.get("url") or data.get("play_url"))
                 if u2 and not self._is_decoy_url(u2):
                     url = u2
+        if ck and url:
+            try:
+                if len(self._resolve_cache) > 120:
+                    self._resolve_cache.clear()
+                self._resolve_cache[ck] = (url, time.time() + 180)
+            except Exception:
+                pass
         return url
 
     def _is_decoy_url(self, url):
@@ -2323,11 +2340,11 @@ class Spider(_BaseSpider):
                 return v.strip()
         return ""
 
-    def _probe_proxy_http(self, base):
+    def _probe_proxy_http(self, base, timeout=3):
         try:
             u = urllib.parse.urlsplit(base)
             conn = http.client.HTTPConnection(u.hostname or "127.0.0.1",
-                                              u.port or 80, timeout=3)
+                                              u.port or 80, timeout=timeout)
             path = u.path or "/proxy"
             query = urllib.parse.urlencode([
                 ("do", "py"), ("name", self.getName()),
@@ -2343,10 +2360,32 @@ class Spider(_BaseSpider):
             return False
 
     def _discover_proxy_base(self):
-        for port in self._PROXY_CANDIDATE_PORTS:
+        # 6 个候选端口并行探活：串行时每个不可达端口都会等满 connect 超时（实测
+        # 12s+），并行后整轮只花一个超时；按候选顺序取首个可用（9978 优先）。
+        ports = list(self._PROXY_CANDIDATE_PORTS)
+        results = {}
+        threads = []
+        for port in ports:
             base = "http://127.0.0.1:%d/proxy" % port
-            if self._probe_proxy_http(base):
-                return base
+
+            def _run(_p=port, _b=base):
+                # 本机回环端口要么立刻连上要么立刻被拒；Windows 上部分环境对
+                # 未监听端口会挂满整个 connect 超时(实测闭合端口也耗满 1.2s)，
+                # 这里压到 0.35s，整轮探测最坏只多 0.35s。
+                results[_p] = self._probe_proxy_http(_b, timeout=0.35)
+
+            t = threading.Thread(target=_run)
+            t.daemon = True
+            t.start()
+            threads.append(t)
+        for t in threads:
+            try:
+                t.join(0.5)
+            except Exception:
+                pass
+        for port in ports:
+            if results.get(port):
+                return "http://127.0.0.1:%d/proxy" % port
         return ""
 
     def _proxy_base(self):
@@ -2359,7 +2398,7 @@ class Spider(_BaseSpider):
         injected = self._injected_proxy_base()
         if injected:
             if injected.startswith("http"):
-                resolved = injected if self._probe_proxy_http(injected) else ""
+                resolved = injected if self._probe_proxy_http(injected, timeout=1.5) else ""
             else:
                 resolved = injected
         elif self.USE_HLS_PROXY:

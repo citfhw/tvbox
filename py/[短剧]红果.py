@@ -15883,19 +15883,24 @@ class _PlainSession:
                 "User-Agent": MEDIA_UA,
                 "Referer": "https://novel.snssdk.com/",
             }
+            response = None
             if requests is not None:
-                response = requests.get(self.url, headers=headers, timeout=30,
-                                        stream=True)
                 try:
-                    if response.status_code not in (200, 206):
-                        raise HongguoPluginError(
-                            "直通上游返回 %s" % response.status_code)
-                    for block in response.iter_content(64 * 1024):
-                        if block:
-                            yield block
-                finally:
-                    response.close()
-            else:
+                    response = requests.get(self.url, headers=headers, timeout=30,
+                                            stream=True)
+                except Exception:
+                    response = None   # MarcoMovie 拒绝 stream=True → 走非流式兜底
+                if response is not None:
+                    try:
+                        if response.status_code not in (200, 206):
+                            raise HongguoPluginError(
+                                "直通上游返回 %s" % response.status_code)
+                        for block in response.iter_content(64 * 1024):
+                            if block:
+                                yield block
+                    finally:
+                        response.close()
+            if response is None:
                 resp = _gget(self.url, headers=headers, timeout=30)
                 if resp.status_code not in (200, 206):
                     raise HongguoPluginError(
