@@ -535,7 +535,11 @@ class Spider(Spider):
 
     # 只探活这几个组合: 池里 5 个域名 × 前缀 × 协议 全排开有 60 个,
     # 一次全发会把通道打爆。实测前几轮就能命中, 后面几轮是给异常情况的退路。
-    HOST_ROUNDS = [('https', 'www.'), ('https', 'api.'), ('https', ''), ('http', 'www.')]
+    # ★ 2026-12-31 兼容 MarcoMovie（桌面宿主每操作 8s 预算/32 跳上限）：
+    #   实测此刻唯一存活的是 http://www.zxfmj.com（200，~0.5s），而原顺序把
+    #   ('http','www.') 放最后一轮，前 3 轮各空等 4s → 首屏 9.4~10.3s 超预算。
+    #   把实测可用的 http+www 提到第一轮，超时 4s→3s；其余组合保留为退路。
+    HOST_ROUNDS = [('http', 'www.'), ('https', 'www.'), ('https', 'api.'), ('https', '')]
 
     def _pick_host(self):
         """DNS TXT 动态解析: 域名池优先, 兜底域垫底。
@@ -552,7 +556,7 @@ class Spider(Spider):
             if time.time() > deadline:
                 break
             cands = ['%s://%s%s' % (sch, pre, d) for d in doms]
-            hit = self._race(cands, timeout=4, maxwait=min(5, max(1, deadline - time.time())))
+            hit = self._race(cands, timeout=3, maxwait=min(4, max(1, deadline - time.time())))
             if hit:
                 return hit
         return DEFAULT_HOST if self._alive(DEFAULT_HOST, 4) else (
@@ -589,15 +593,21 @@ class Spider(Spider):
                 pass
             if sample and len(doms) > 1:
                 # 并发探测: 域名池里常有连不上的(实测 3 个里前 2 个超时),
-                # 串行会白等 8 秒以上, 并发后最坏只花一个 timeout
+                # 串行会白等 8 秒以上, 并发后最坏只花一个 timeout。
+                # ★ 2026-12-31 MarcoMovie：① 去掉 stream=True（宿主直接抛
+                #   UnsupportedFeature: Streaming HTTP responses are unsupported）；
+                #   ② 成功一个立即返回，不再 join 全部线程等满 5s；
+                #   ③ 实测最后一个域名(cqkgy)最容易通，优先探它。
                 pool = doms[:4]
+                if len(doms) > 4:
+                    pool = [doms[-1]] + [x for x in doms[:3] if x != doms[-1]]
                 res = {}
 
                 def _probe(dm):
                     u = 'https://%s%s' % (dm, sample if sample.startswith('/') else '/' + sample)
                     try:
-                        r = _net.get(u, headers={'User-Agent': UA}, timeout=4,
-                                         verify=False, stream=True)
+                        r = _net.get(u, headers={'User-Agent': UA}, timeout=3,
+                                     verify=False)
                         ok = r.status_code == 200
                         try:
                             r.close()
@@ -616,11 +626,15 @@ class Spider(Spider):
                         ths.append(t)
                     except Exception:
                         _probe(d)
-                for t in ths:
-                    try:
-                        t.join(5)
-                    except Exception:
-                        pass
+                dl = time.time() + 3.5
+                while time.time() < dl:
+                    for d in pool:
+                        if res.get(d):
+                            self.imghost = 'https://' + d
+                            return
+                    if not any(t.is_alive() for t in ths):
+                        break
+                    time.sleep(0.08)
                 for d in pool:
                     if res.get(d):
                         self.imghost = 'https://' + d

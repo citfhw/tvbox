@@ -1326,19 +1326,15 @@ def _px_get_chunk(url, s, e, cancel):
         if cancel.is_set():
             raise Exception("cancelled")
         try:
+            # ★ 2026-12-31 兼容 MarcoMovie：宿主 HTTP 桥不支持 stream=True
+            #   （UnsupportedFeature: Streaming HTTP responses are unsupported）。
+            #   Range 请求本就只回 [s,e] 这一小段，改为一次性读取即可。
             r = _px_session().get(url, headers={"User-Agent": _PX_UA,
                                                 "Range": "bytes=%d-%d" % (s, e)},
-                                  stream=True, timeout=(6, 25), verify=False)
+                                  timeout=(6, 25), verify=False)
             try:
                 st = r.status_code
-                buf = bytearray()
-                for b in r.iter_content(65536):
-                    if cancel.is_set():
-                        raise Exception("cancelled")
-                    if b:
-                        buf.extend(b)
-                        if st == 200 and len(buf) > e:
-                            break        # 上游忽略 Range 时不必读完整文件
+                buf = bytearray(r.content or b'')
             finally:
                 try:
                     r.close()

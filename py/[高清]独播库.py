@@ -23,9 +23,11 @@ import time
 import threading
 import urllib.parse
 
-import urllib3
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+try:
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+except Exception:  # MarcoMovie 精简宿主无 urllib3，仅告警抑制，缺了不影响运行
+    pass
 sys.path.append('..')
 
 try:

@@ -10,9 +10,17 @@ import random
 import hashlib
 import urllib.request
 import urllib.parse
-from Crypto.PublicKey import RSA
-from Crypto.Cipher import PKCS1_v1_5, AES
-from Crypto.Util.Padding import pad, unpad
+try:
+    from Crypto.PublicKey import RSA
+    from Crypto.Cipher import PKCS1_v1_5, AES
+    from Crypto.Util.Padding import pad, unpad
+except Exception:  # 兼容 pycryptodomex 等分发名
+    try:
+        from Cryptodome.PublicKey import RSA
+        from Cryptodome.Cipher import PKCS1_v1_5, AES
+        from Cryptodome.Util.Padding import pad, unpad
+    except Exception:  # 宿主无加密库：允许源加载（init 不抛错，请求时再失败）
+        RSA = PKCS1_v1_5 = AES = pad = unpad = None
 
 try:
     from base.spider import Spider as _Base
@@ -190,10 +198,13 @@ def _discover_host(timeout=5):
             return c
     return ''
 
-_e = base64.b64encode(AES.new(PW_SAFE, AES.MODE_ECB).encrypt(pad(
-    (CERT_MD5 + '######' + CERT_SHA1 + '~~~~~~' + PKG + '>>>+++' + VC).encode(), 16))).decode()
-_e2 = base64.b64encode(_e.encode()).decode()
-SAFECODE = (_e2[:16] + _e2[-16:]).upper()
+try:
+    _e = base64.b64encode(AES.new(PW_SAFE, AES.MODE_ECB).encrypt(pad(
+        (CERT_MD5 + '######' + CERT_SHA1 + '~~~~~~' + PKG + '>>>+++' + VC).encode(), 16))).decode()
+    _e2 = base64.b64encode(_e.encode()).decode()
+    SAFECODE = (_e2[:16] + _e2[-16:]).upper()
+except Exception:
+    SAFECODE = ''
 
 def _varint(n):
     b = b''
@@ -296,7 +307,10 @@ class Spider(_Base):
 
     def init(self, extend=''):
         self.udid = hashlib.md5(str(time.time()).encode()).hexdigest()[:16].upper()
-        self._rsa1 = PKCS1_v1_5.new(RSA.import_key(base64.b64decode(PUB1_B64)))
+        try:
+            self._rsa1 = PKCS1_v1_5.new(RSA.import_key(base64.b64decode(PUB1_B64)))
+        except Exception:
+            self._rsa1 = None
         self._rsa2 = None
         self._token = ''
         # ★ 懒加载：原来这里直接 _login()+_zone()（注册+登录+取密钥，实测 0.4s+），

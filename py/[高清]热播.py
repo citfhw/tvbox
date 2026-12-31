@@ -4,7 +4,10 @@ import json
 import re
 import sys
 import time
-import requests
+try:
+    import requests  # noqa: F401  (仅为可选依赖；网络统一走 _net)
+except Exception:
+    requests = None
 from base64 import b64decode, b64encode
 # 2026-12-13 修复：MD5 / pyquery 改为「可选依赖 + 标准库兜底」。
 # TVBox/OK 影视的 Chaquopy 环境常不带 pycryptodome / pyquery；原版是硬导入，
@@ -200,11 +203,46 @@ def _encode_multipart(fields):
 
 
 def _post_form(url, fields, headers=None, timeout=15):
-    """multipart POST 并直接解析 JSON（不依赖 requests 的 files= 支持）。"""
-    body, ctype = _encode_multipart(fields)
+    """表单 POST 并直接解析 JSON。
+
+    ★ 2026-12-31 兼容 MarcoMovie：宿主 HTTP 桥禁用 multipart 请求
+      （UnsupportedFeature: Multipart HTTP requests are unsupported，且一次失败整个源作废）。
+      实测站点同样接受 application/x-www-form-urlencoded，且同 sign/timestamp 下返回体
+      与 multipart 完全一致（200 / 4755B JSON 全等），故统一改用 urlencoded。
+      _encode_multipart 保留仅作参考，不再调用。"""
+    import urllib.parse as _up
+    data = {}
+    for name, item in (fields or {}).items():
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            item = item[1]
+        if isinstance(item, bytes):
+            item = item.decode("utf-8", "replace")
+        if name == "" and (item is None or str(item) == ""):
+            continue  # getfiles 里的占位空项，urlencoded 无意义
+        data[str(name)] = "" if item is None else str(item)
     h = dict(headers or {})
-    h["Content-Type"] = ctype
-    return _net.post(url, headers=h, data=body, timeout=timeout).json()
+    h["Content-Type"] = "application/x-www-form-urlencoded"
+    return _net.post(url, headers=h, data=_up.urlencode(data), timeout=timeout).json()
+
+
+def _safe(default):
+    """★ 2026-12-31 MarcoMovie：源方法一旦抛异常，宿主会永久作废整个源
+    （Failed source cannot be invoked or initialized again）。所有对外方法加兜底。"""
+    def _dec(fn):
+        def _w(*a, **k):
+            try:
+                return fn(*a, **k)
+            except Exception:
+                try:
+                    return default(*a, **k) if callable(default) else default
+                except Exception:
+                    return {}
+        try:
+            _w.__name__ = fn.__name__
+        except Exception:
+            pass
+        return _w
+    return _dec
 
 
 class Spider(Spider):
@@ -246,6 +284,7 @@ class Spider(Spider):
     #   别把已删项留在这里（会变成永远不生效的死配置）。
     TOP_TYPE_KEYS = ()
 
+    @_safe(lambda self, filter: {'class': [], 'filters': {}})
     def homeContent(self, filter):
         data=_post_form(f'{self.host}/v3/type/top_type',self.getfiles({'': (None, '')}),headers=self.headers)
         result = {}
@@ -366,6 +405,7 @@ class Spider(Spider):
         if dead:
             classes[:] = [c for c in classes if str(c['type_id']) not in dead]
 
+    @_safe(lambda self: {'list': []})
     def homeVideoContent(self):
         data=_post_form(f'{self.host}/v3/type/tj_vod',self.getfiles({'': (None, '')}),headers=self.headers)
         # cai / loop 任一缺失都会让整个首页变空白（原来就是 KeyError 直接抛出），这里逐个兜底
@@ -373,6 +413,7 @@ class Spider(Spider):
         lst=(d.get('cai') or [])+(d.get('loop') or [])
         return {'list':self.getv(lst)}
 
+    @_safe(lambda self, tid, pg, filter, extend: {'list': [], 'page': pg, 'pagecount': 1, 'limit': 12, 'total': 0})
     def categoryContent(self, tid, pg, filter, extend):
         files = {
             'type_id': (None, tid),
@@ -394,6 +435,7 @@ class Spider(Spider):
         result['total'] = 999999
         return result
 
+    @_safe(lambda self, ids: {'list': []})
     def detailContent(self, ids):
         data=_post_form(f'{self.host}/v3/home/vod_details',self.getfiles({'vod_id': (None, ids[0])}),headers=self.headers)
         v=data.get('data') or {}
@@ -445,6 +487,7 @@ class Spider(Spider):
         vod.update({'vod_play_from':'$$$'.join(n),'vod_play_url':'$$$'.join(p)})
         return {'list':[vod]}
 
+    @_safe(lambda self, key, quick, pg='1': {'list': [], 'page': pg, 'pagecount': 1, 'limit': 12, 'total': 0})
     def searchContent(self, key, quick, pg="1"):
         files = {
             'limit': (None, '12'),
@@ -545,6 +588,7 @@ class Spider(Spider):
                         if _token_line else '解析接口暂不可用(站点取流服务 502)'),
                 '_volatile': True}
 
+    @_safe(lambda self, *a, **k: {'parse': 1, 'url': '', 'header': {}})
     def playerContent(self, *args, **kwargs):
         # 播放结果短 TTL 缓存: 重进同一集/来回切换免重复解析(2026-10-24 存优)
         _pk = str((args[1] if len(args) > 1 else kwargs.get('id')) or '')

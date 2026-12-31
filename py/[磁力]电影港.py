@@ -187,7 +187,6 @@ _FETCH_POOL_LOCK = threading.Lock()
 
 def _make_sess():
     import requests
-    from requests.adapters import HTTPAdapter
     try:
         import urllib3
         urllib3.disable_warnings()
@@ -195,9 +194,16 @@ def _make_sess():
         pass
     s = requests.Session()
     s.verify = False
-    ad = HTTPAdapter(pool_connections=8, pool_maxsize=8, max_retries=0)
-    s.mount('https://', ad)
-    s.mount('http://', ad)
+    # ★ 2026-12-31 兼容 MarcoMovie：宿主把 HTTPAdapter 换成 UnsupportedAdapter，
+    #   且 Session.mount 直接抛 UnsupportedFeature（自定义连接池不可用）；
+    #   宿主自带受管连接池，用默认适配器即可，失败也不影响请求。
+    try:
+        from requests.adapters import HTTPAdapter
+        ad = HTTPAdapter(pool_connections=8, pool_maxsize=8, max_retries=0)
+        s.mount('https://', ad)
+        s.mount('http://', ad)
+    except Exception:
+        pass
     s.headers.update({'User-Agent': UA,
                       'Accept-Language': 'zh-CN,zh;q=0.9'})
     return s

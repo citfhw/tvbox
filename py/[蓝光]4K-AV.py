@@ -20,7 +20,88 @@ import sys
 import time
 from urllib.parse import quote
 
-from pyquery import PyQuery as pq
+try:
+    from pyquery import PyQuery as pq
+except Exception:  # MarcoMovie / 精简环境可能没有 pyquery：用 lxml 实现本脚本用到的选择器子集
+    pq = None
+    try:
+        from lxml import etree as _lxml_etree
+    except Exception:
+        _lxml_etree = None
+
+    def _css_xpath(sel):
+        steps = []
+        for tok in str(sel or '').split():
+            m = re.match(r'^([A-Za-z][\w-]*|\*)?', tok)
+            tag = (m.group(1) or '*')
+            step = tag if tag != '*' else '*'
+            rest = tok[m.end():]
+            while rest:
+                if rest.startswith('#'):
+                    m2 = re.match(r'#([\w-]+)', rest)
+                    step += "[@id='%s']" % m2.group(1)
+                elif rest.startswith('.'):
+                    m2 = re.match(r'\.([\w-]+)', rest)
+                    step += "[contains(concat(' ',normalize-space(@class),' '),' %s ')]" % m2.group(1)
+                elif rest.startswith('['):
+                    m2 = re.match(r'\[([\w-]+)\s*=\s*["\']?([^"\'\]]+)["\']?\]', rest)
+                    if not m2:
+                        break
+                    step += "[@%s='%s']" % (m2.group(1), m2.group(2))
+                else:
+                    break
+                rest = rest[m2.end():]
+            steps.append(step)
+        return '//' + '/descendant::'.join(steps) if steps else '//*'
+
+    class _MiniPQ(object):
+        def __init__(self, nodes):
+            self._nodes = nodes
+
+        def __call__(self, sel):
+            out = []
+            for n in self._nodes:
+                try:
+                    out.extend(n.xpath(_css_xpath(sel)))
+                except Exception:
+                    pass
+            seen, uniq = set(), []
+            for n in out:
+                if id(n) not in seen:
+                    seen.add(id(n))
+                    uniq.append(n)
+            return _MiniPQ(uniq)
+
+        def items(self):
+            return [_MiniPQ([n]) for n in self._nodes]
+
+        def text(self):
+            parts = []
+            for n in self._nodes:
+                if isinstance(n, str):
+                    parts.append(n)
+                else:
+                    parts.append(' '.join(n.itertext()))
+            return re.sub(r'\s+', ' ', ' '.join(parts)).strip()
+
+        def attr(self, name):
+            for n in self._nodes:
+                if not isinstance(n, str):
+                    v = n.attrib.get(name)
+                    if v is not None:
+                        return v
+            return None
+
+    def pq(html):
+        if isinstance(html, _MiniPQ):
+            return html
+        if _lxml_etree is None or not str(html or '').strip():
+            return _MiniPQ([])
+        try:
+            root = _lxml_etree.HTML(str(html))
+        except Exception:
+            root = None
+        return _MiniPQ([root] if root is not None else [])
 
 sys.path.append('..')
 try:
@@ -195,6 +276,15 @@ class Spider(_BaseSpider):
                 classes.append({'type_name': name, 'type_id': href})
         return {'class': classes,
                 'list': self.getlist(data('#MainContent_scrollul ul li'))}
+
+    def homeVideoContent(self):
+        """首页推荐（★ 2026-12-31 兼容 MarcoMovie：宿主基类缺此方法会直接
+        NotImplementedError，且一次失败整源作废；此处复用首页列表，失败也不抛异常）。"""
+        try:
+            data = self.getpq('/')
+            return {'list': self.getlist(data('#MainContent_scrollul ul li'))}
+        except Exception:
+            return {'list': []}
 
     def categoryContent(self, tid, pg, filter, extend):
         tid = self._tid(tid)
@@ -387,7 +477,7 @@ class Spider(_BaseSpider):
         if c and time.time() - c[0] < ttl:
             return c[1]
         try:
-            r = self.fetch(url, headers=self.headers, timeout=15000)
+            r = self.fetch(url, headers=self.headers, timeout=15)
             h = r.text if hasattr(r, 'text') else str(r or '')
         except Exception as e:
             print('4kav fetch fail: %s %s' % (url[:80], str(e)[:60]))

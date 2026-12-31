@@ -64,8 +64,14 @@ import re
 import sys
 import time
 import datetime
-import requests
-from lxml import etree
+try:
+    import requests  # noqa: F401  (可选依赖；网络统一走 _net)
+except Exception:
+    requests = None
+try:
+    from lxml import etree
+except Exception:  # 极端精简宿主无 lxml 时仍允许源加载
+    etree = None
 
 sys.path.append('..')
 try:
@@ -459,7 +465,12 @@ class Spider(Spider):
         return result
 
     def homeVideoContent(self):
-        return self.homeContent(True).get('list') or []
+        # ★ 2026-12-31 MarcoMovie：homeVideoContent 必须返回 {"list": [...]} 对象，
+        #   原实现直接返回裸 list（self.homeContent(True).get('list') or []）。
+        try:
+            return {'list': self.homeContent(True).get('list') or []}
+        except Exception:
+            return {'list': []}
 
     # ------------------------------------------------------------ 分类
     def categoryContent(self, tid, pg, filter, extend):

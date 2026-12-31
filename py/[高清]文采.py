@@ -370,7 +370,7 @@ class Spider(Spider):
         if not self._ok:
             return result
         # 列表优先(决定核验 ok), 再分类, 最后筛选(可省)
-        result['list'] = self.homeVideoContent()
+        result['list'] = self.homeVideoContent().get('list') or []
         result['class'] = self._cls()
         if time.time() < self._deadline:
             result['filters'] = self._build_filters()
@@ -422,7 +422,9 @@ class Spider(Spider):
                         out.append(v)
         except Exception:
             pass
-        return out
+        # ★ 2026-12-31 MarcoMovie：homeVideoContent 必须返回 {"list": [...]} 对象；
+        #   原来直接 return out（裸 list）违反 TVBox/宿主契约。
+        return {'list': out}
 
     @staticmethod
     def _vod(it):

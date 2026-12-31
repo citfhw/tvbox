@@ -228,7 +228,7 @@ class Spider(Spider):
             }
             query = urllib.parse.urlencode(params)
             url = f"{DOUBAN_API}/subject_collection/subject_real_time_hotest/items?{query}"
-            rsp = self.fetch(url, headers=self.header, timeout=4000)
+            rsp = self.fetch(url, headers=self.header, timeout=15)
             jo = json.loads(rsp.text)
             joList = jo.get("subject_collection_items", [])
             lists = []
@@ -319,7 +319,7 @@ class Spider(Spider):
             # 拼接请求URL
             query_str = urllib.parse.urlencode(req_params)
             url = f"{DOUBAN_API}{path}?{query_str}"
-            rsp = self.fetch(url, headers=self.header, timeout=4000)
+            rsp = self.fetch(url, headers=self.header, timeout=15)
             jo = json.loads(rsp.text)
             jolist = jo.get(data_key, [])
 
@@ -361,7 +361,7 @@ class Spider(Spider):
         for path in ("/movie/%s" % sid, "/tv/%s" % sid):
             try:
                 rsp = self.fetch("%s%s?%s" % (DOUBAN_API, path, q),
-                                 headers=self.header, timeout=4000)
+                                 headers=self.header, timeout=15)
                 text = rsp.text if hasattr(rsp, "text") else str(rsp)
                 if not text or len(text) < 50:
                     continue
@@ -472,7 +472,7 @@ class Spider(Spider):
             for path in self.SEARCH_PATHS:
                 try:
                     rsp = self.fetch("%s%s?%s" % (DOUBAN_API, path, q),
-                                     headers=self.header, timeout=4000)
+                                     headers=self.header, timeout=15)
                     text = rsp.text if hasattr(rsp, "text") else str(rsp)
                     if not text or len(text) < 50:
                         continue
@@ -553,9 +553,11 @@ class Spider(Spider):
         return {}
 
     # 请求头 和JS完全一致
+    # ★ 2026-12-31 兼容 MarcoMovie：宿主 HTTP 桥把 Host / Connection 视为
+    #   「自定义传输层/分帧头」而直接拒绝（UnsupportedFeature），导致所有豆瓣请求失败、
+    #   homeVideoContent 被 except 吞成空列表。Host 由 HTTP 客户端自动生成，无需手写；
+    #   Connection 也由连接池管理，去掉后与浏览器结果一致。
     header = {
-        "Host": "frodo.douban.com",
-        "Connection": "Keep-Alive",
         "Referer": REFERER,
         "User-Agent": USER_AGENT
     }
