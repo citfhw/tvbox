@@ -116,6 +116,11 @@ import re
 import sys
 import time
 import urllib.parse
+try:
+    import http.server as _http_server
+    _HTTPD_CLASS = getattr(_http_server, 'ThreadingHTTPServer', None) or _http_server.HTTPServer
+except Exception:  # pragma: no cover
+    _HTTPD_CLASS = None
 
 import requests
 
@@ -270,6 +275,85 @@ _RE_PAGECNT = re.compile(r'class="next-page"><a href="[^"]*">下一页</a></li>'
                          r'<li><a href="[^"]*">尾页</a></li>')
 _RE_TAIL = re.compile(r'尾页</a></li>')
 _RE_PAGE_MAX = re.compile(r'<li><a href="[^"]*">尾页</a></li>')
+
+
+class _PpnixEmbeddedProxy(object):
+    """脚本自带的最小 HTTP 代理（MisaTV 等不把 do=py 路由到脚本 proxy() 的宿主）。
+
+    只做一件事：把 `/proxy*` 请求的 `path=` 交给 `spider._serve_m3u8(path)`，
+    把返回的 [status, mime, body, headers] 原样写成 HTTP 响应。
+    在 playerContent 返回 127.0.0.1 地址后，MisaTV 会保留 --hold 常驻进程，
+    这个线程（daemon）就能继续为播放器提供改写好分片 host / 裁好 KEY 的 m3u8。
+    """
+
+    def __init__(self, spider):
+        self.spider = spider
+        self.base = ""
+        self._server = None
+
+    def start(self):
+        if self.base:
+            return self.base
+        if _HTTPD_CLASS is None:
+            return ""
+        owner = self
+
+        class _Handler(_http_server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, status, mime, body, extra=None):
+                if isinstance(body, str):
+                    data = body.encode("utf-8")
+                else:
+                    data = bytes(body or b"")
+                try:
+                    self.send_response(int(status))
+                    self.send_header("Content-Type", mime or "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    for k, v in (extra or {}).items():
+                        if k and v is not None and str(k).lower() != "content-length":
+                            self.send_header(str(k), str(v))
+                    self.end_headers()
+                    if self.command != "HEAD" and data:
+                        self.wfile.write(data)
+                except Exception:
+                    pass
+
+            def _handle(self):
+                sp = owner.spider
+                try:
+                    u = urllib.parse.urlsplit(self.path)
+                    q = urllib.parse.parse_qs(u.query)
+                    path = (q.get("path") or q.get("data") or [""])[0]
+                    if u.path.startswith("/proxy.key") or (not path and "key" in u.path):
+                        path = "/info/m3u8/key"
+                    if not path:
+                        return self._send(400, "text/plain", "missing path", {})
+                    res = sp._serve_m3u8(path)
+                    status, mime, body, extra = (list(res) + [None, None, None, None])[:4]
+                    return self._send(status, mime, body, extra if isinstance(extra, dict) else {})
+                except Exception:
+                    return self._send(502, "text/plain", "proxy error", {})
+
+            def do_GET(self):
+                return self._handle()
+
+            def do_HEAD(self):
+                return self._handle()
+
+        try:
+            srv = _HTTPD_CLASS(("127.0.0.1", 0), _Handler)
+            srv.daemon_threads = True
+            t = threading.Thread(target=srv.serve_forever, name="ppnix-embed-proxy",
+                                 daemon=True)
+            t.start()
+            self._server = srv
+            self.base = "http://127.0.0.1:%d/proxy" % srv.server_address[1]
+            return self.base
+        except Exception:
+            return ""
 
 
 class Spider(BaseSpider):
@@ -919,6 +1003,90 @@ class Spider(BaseSpider):
             return ''
 
     # ---------------------------------------------------------- 本地代理
+    def _host_do_py_available(self, raw):
+        """探测宿主 `getProxyUrl()` 的 `/proxy?do=py` 是否真会路由到脚本 proxy()。
+
+        MisaTV 的中继 relay 占 9978，但 `do=py` 未实现（立即回 400 +「未实现」文案），
+        带 `path=`/`data=` 的请求不会回调本脚本 → 不能把播放地址指向它。
+        ★ 判定：404/405/501 或 400+「未实现」→ 不可用；连接被拒（宿主代理未起）→
+          不可用（走内嵌代理）；**仅连接/读取超时**保守当作可用（既有壳可能在单线程
+          排队回调脚本，此时不能破坏原路径）。
+        """
+        import http.client as _hc
+        import socket as _sk
+        try:
+            u = urllib.parse.urlsplit(raw)
+            host = u.hostname or '127.0.0.1'
+            port = u.port or (443 if u.scheme == 'https' else 80)
+            q = (u.query + '&') if u.query else ''
+            q += urllib.parse.urlencode([("path", "/__ping__")])
+            path = (u.path or '/proxy') + '?' + q
+            conn = (_hc.HTTPSConnection(host, port, timeout=0.5)
+                    if u.scheme == 'https' else _hc.HTTPConnection(host, port, timeout=0.5))
+        except Exception:
+            return False
+        try:
+            # ★ 连接阶段超时/被拒 = 端口没监听（Windows 对未监听端口常挂满 connect 超时）→ 不可用；
+            #   已连上但响应阶段超时 = 宿主可能在单线程排队回调脚本 → 保守当作可用。
+            try:
+                conn.connect()
+            except Exception:
+                return False
+            try:
+                conn.request('GET', path, headers={'User-Agent': UA})
+                resp = conn.getresponse()
+                st = int(resp.status)
+                body = resp.read(256) or b''
+            except (_sk.timeout, TimeoutError):
+                return True
+            except Exception:
+                return True
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if st in (404, 405, 501):
+            return False
+        if st == 400 and (b"\xe6\x9c\xaa\xe5\xae\x9e\xe7\x8e\xb0" in body
+                          or b"not implemented" in body.lower()):
+            return False
+        return True
+
+    def _host_proxy_base(self):
+        """宿主可用 do=py 代理基址（带 ?do=py）；不可用返回 ''。"""
+        now = time.time()
+        hit = getattr(self, '_hpb', None)
+        if hit and hit[1] > now:
+            return hit[0]
+        raw = ''
+        try:
+            raw = (self.getProxyUrl() or '').strip()
+        except Exception:
+            raw = ''
+        ok = bool(raw) and raw.startswith('http') and len(raw) <= 300 \
+            and self._host_do_py_available(raw)
+        base = raw if ok else ''
+        self._hpb = (base, now + (180 if base else 30))
+        return base
+
+    def _ensure_embedded_proxy(self):
+        try:
+            emb = getattr(self, '_emb_proxy', None)
+            if emb is None:
+                emb = _PpnixEmbeddedProxy(self)
+                self._emb_proxy = emb
+            return emb.start()
+        except Exception:
+            return ''
+
+    def _proxy_base_url(self):
+        """本地代理根地址（以 /proxy 结尾）：宿主 do=py 优先，其次脚本内嵌代理。"""
+        host = self._host_proxy_base()
+        if host:
+            return host
+        return self._ensure_embedded_proxy()
+
     def _proxy_url(self, path):
         """构造壳本地代理地址。
 
@@ -937,7 +1105,7 @@ class Spider(BaseSpider):
              壳把 query 解析成 dict 交给 `proxy(Map)`，塞 base64 会被判 2004 拒绝。
         """
         try:
-            base = self.getProxyUrl()
+            base = self._proxy_base_url()
         except Exception:
             base = ''
         if not base:
@@ -1067,7 +1235,7 @@ class Spider(BaseSpider):
         所以这里把 KEY 截成 16 字节再吐给播放器，从根上避免长度非法导致的解密失败。
         """
         try:
-            base = self.getProxyUrl()
+            base = self._proxy_base_url()
         except Exception:
             base = ''
         if not base:
@@ -1086,7 +1254,7 @@ class Spider(BaseSpider):
           分片请求拿不到脚本的并发预取效果。
         """
         try:
-            base = self.getProxyUrl()
+            base = self._proxy_base_url()
         except Exception:
             base = ''
         if not base:

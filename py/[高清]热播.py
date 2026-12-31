@@ -574,9 +574,16 @@ class Spider(Spider):
         _px = ''
         if callable(_gp):
             try:
-                _px = _gp() or ''
+                _px = str(_gp() or '').strip()
             except Exception:
                 _px = ''
+        # ★ 2026-12-31 MisaTV 兼容：宿主地址须形如可用 http 代理；MisaTV 的 9978 中继
+        #   对 do=py 直接回 400「未实现」，不会回调本脚本 localProxy()，拼出来的解析串
+        #   只会让播放器失败 —— 这时宁可走下面 msg 分支明确提示换线。
+        if _px and (not _px.startswith('http') or len(_px) > 300 or '?' not in _px):
+            _px = ''
+        if _px and not self._host_do_py_ok(_px):
+            _px = ''
         if _pfx_list and _px:
             url=[]
             for i,x in enumerate(_pfx_list):
@@ -629,6 +636,57 @@ class Spider(Spider):
                 self._play_cache.pop(old, None)
         self._play_cache[key] = (time.time(), val)
 
+
+    def _host_do_py_ok(self, px):
+        """探测宿主 `/proxy?do=py` 是否真会路由到本脚本 localProxy（2026-12-31 MisaTV 兼容）。
+
+        判定：连接阶段失败（端口没监听/被拒；Windows 未监听端口会挂满 connect 超时）→
+        不可用；已连上但响应超时 → 保守当作可用（既有壳可能单线程排队回调脚本）；
+        404/405/501 或 400+「未实现」→ 不可用。
+        """
+        now = time.time()
+        hit = getattr(self, '_hdo_ok', None)
+        if hit and hit[1] > now:
+            return hit[0]
+        ok = True
+        try:
+            import http.client as _hc
+            import urllib.parse as _up
+            u = _up.urlsplit(px)
+            host = u.hostname or '127.0.0.1'
+            port = u.port or (443 if u.scheme == 'https' else 80)
+            q = (u.query + '&') if u.query else ''
+            path = (u.path or '/proxy') + '?' + q + 'data='
+            conn = (_hc.HTTPSConnection(host, port, timeout=0.5) if u.scheme == 'https'
+                    else _hc.HTTPConnection(host, port, timeout=0.5))
+            try:
+                try:
+                    conn.connect()
+                except Exception:
+                    ok = False
+                else:
+                    try:
+                        conn.request('GET', path, headers={'User-Agent': 'Mozilla/5.0'})
+                        resp = conn.getresponse()
+                        code = int(resp.status)
+                        body = resp.read(200) or b''
+                    except Exception:
+                        ok = True      # 已连上但等不到响应：保守可用
+                    else:
+                        if code in (404, 405, 501):
+                            ok = False
+                        elif code == 400 and (b"\xe6\x9c\xaa\xe5\xae\x9e\xe7\x8e\xb0" in body
+                                              or b"not implemented" in body.lower()):
+                            ok = False
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        except Exception:
+            ok = True
+        self._hdo_ok = (ok, now + (180 if ok else 30))
+        return ok
 
     def localProxy(self, param):
         data=json.loads(self.d64(param['data']))

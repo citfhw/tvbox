@@ -2326,17 +2326,19 @@ class Spider(_BaseSpider):
 
     # -------------------- HLS 本地代理 --------------------
     def _injected_proxy_base(self):
+        # ★ 2026-12-31 MisaTV 兼容：基类同名 _proxy_base 的重名已通过改名本方方法解决；
+        #   这里再做一层形态校验，避免宿主 getProxyUrl 被误实现/异常时产出超长垃圾串。
         g = getattr(self, "getProxyUrl", None)
         if callable(g):
             try:
                 v = (g() or "").strip()
-                if v:
+                if v and len(v) <= 300 and (v.startswith("http") or v.startswith("proxy://")):
                     return v
             except Exception:
                 pass
         for attr in ("proxyUrl", "proxy_url", "proxy"):
             v = getattr(self, attr, "")
-            if isinstance(v, str) and v.strip():
+            if isinstance(v, str) and v.strip() and len(v.strip()) <= 300:
                 return v.strip()
         return ""
 
@@ -2353,9 +2355,19 @@ class Spider(_BaseSpider):
             conn.request("GET", path + "?" + query,
                          headers={"User-Agent": HDR_UA})
             resp = conn.getresponse()
-            resp.read(128)
+            status = int(resp.status)
+            body = resp.read(512) or b""
             conn.close()
-            return 100 <= int(resp.status) < 600
+            # ★ 2026-12-31 MisaTV 兼容：MisaTV 的 9978 是中继 relay，`do=py` 未实现时
+            #   立即回 400 + 「do=py 未实现（可用的 do=live/pan/proxy）」；它不会把
+            #   `/proxy?do=py` 路由到脚本 proxy()，不能当可用宿主代理。404/405/501 同理。
+            #   其它 4xx/5xx 维持旧行为（既有壳对空参数请求可能回业务性 400，仍算可用）。
+            if status in (404, 405, 501):
+                return False
+            if status == 400 and (b"\xe6\x9c\xaa\xe5\xae\x9e\xe7\x8e\xb0" in body
+                                  or b"not implemented" in body.lower()):
+                return False
+            return 100 <= status < 600
         except Exception:
             return False
 
@@ -2388,7 +2400,12 @@ class Spider(_BaseSpider):
                 return "http://127.0.0.1:%d/proxy" % port
         return ""
 
-    def _proxy_base(self):
+    def _gz_proxy_base(self):
+        # ★ 2026-12-31 MisaTV 兼容：本方法原名为 `_proxy_base`，与 FongMi/MisaTV 等
+        #   基类 `base.spider.Spider._proxy_base()` 同名 —— 子类覆写后，宿主基类
+        #   `getProxyUrl()` 内部 `self._proxy_base()` 调到本方法 → `_injected_proxy_base()`
+        #   → `getProxyUrl()` 无限递归，拼出 `/proxy?do=py/proxy?do=py/...` 垃圾 URL
+        #   （实测 4000+ 字符，playerContent 直接返回坏地址）。改名后基类链路恢复正常。
         cache = self._proxy_cache
         now = time.time()
         hit = cache.get("base")
@@ -2398,13 +2415,16 @@ class Spider(_BaseSpider):
         injected = self._injected_proxy_base()
         if injected:
             if injected.startswith("http"):
-                resolved = injected if self._probe_proxy_http(injected, timeout=1.5) else ""
+                if self._probe_proxy_http(injected, timeout=0.8):
+                    resolved = injected
             else:
                 resolved = injected
-        elif self.USE_HLS_PROXY:
+        # 注入地址不可用（含 MisaTV relay 不支持的 do=py）时继续走发现/内嵌代理，
+        # 不要直接落空 —— 内嵌代理可被 MisaTV 的 --hold 常驻进程保活。
+        if not resolved and self.USE_HLS_PROXY:
             resolved = self._discover_proxy_base()
-            if not resolved:
-                resolved = self._ensure_embedded_proxy()
+        if not resolved and self.USE_HLS_PROXY:
+            resolved = self._ensure_embedded_proxy()
         ttl = self._PROXY_OK_TTL if resolved else self._PROXY_BAD_TTL
         cache["base"] = (resolved, now + ttl)
         return resolved
@@ -2430,7 +2450,7 @@ class Spider(_BaseSpider):
         xiugou = self._xiugou_wrap(url, action)
         if xiugou:
             return xiugou
-        base = self._proxy_base()
+        base = self._gz_proxy_base()
         if not base:
             return ""
         pair = [("url", url), ("action", action)]

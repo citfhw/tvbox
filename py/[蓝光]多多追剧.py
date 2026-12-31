@@ -155,6 +155,15 @@ RELEASE_URL = 'https://duoduozhuiju.com'          # 官方永久发布页（只�
 _DD_HOSTS_CACHE = {'ts': 0, 'hosts': []}
 _DD_SIGN_CACHE = {'ts': 0, 'sign': '', 'client': ''}   # web-sign / X-Client 动态发现缓存(6h)
 _SHOW2RAW = {}                                     # 显示名 -> 接口 vod_play_from（真实解码 flag）
+# ★ 2026-12-31 MisaTV 兼容：MisaTV 每个方法一个独立进程（playerContent 另起进程），
+#   detailContent 里按站点 vodplayer[] 建的 _SHOW2RAW 跨不过去，playerContent 只拿到
+#   展示名（如 PO蓝光）。这里内置站点稳定的 from->show 映射兜底，且 token 自带
+#   `PAN1-...` 前缀可直接反推真实 from（_RAW_FLAGS）。
+_SHOW2RAW_STATIC = {
+    'PO蓝光': 'PAN1', 'NB蓝光': 'NBY', '青山蓝光': 'qsvip', 'BB蓝光': 'BBA',
+    'ZJ4K': 'zijianm3u8', 'zijianm3u8': 'zijianm3u8', 'CO4K': 'CO4K',
+}
+_RAW_FLAGS = ('PAN1', 'NBY', 'qsvip', 'BBA', 'zijianm3u8', 'CO4K')
 
 
 def _dd_discover_hosts(timeout=4):
@@ -678,7 +687,13 @@ class Spider(Spider):
             if _ep_h and len(_ep_h) <= 40 and not any(_c in _ep_h for _c in '/:?&='):
                 id = _ep_t
         # 展示名 -> 真实 from；再对 CO4K 做平台解锁
-        _raw = _SHOW2RAW.get(str(flag or ''), str(flag or ''))
+        # MisaTV 跨进程时 _SHOW2RAW 为空：先查内置映射，再用 token 前缀（`PAN1-...`）兜底
+        _flag = str(flag or '')
+        _raw = _SHOW2RAW.get(_flag) or _SHOW2RAW_STATIC.get(_flag) or _flag
+        if _raw not in _RAW_FLAGS:
+            _pref = str(id or '').split('-', 1)[0]
+            if _pref in _RAW_FLAGS:
+                _raw = _pref
         # CO4K 走服务端时按 vodFrom 判平台（PLATFORM_NOT_ALLOWED）；同一 token 用通用 'co'
         # 解码器可正常解出 m3u8（实测 svip.kfhhw.com），因此先试 co 再回落原 flag。
         _vfs = ['co', _raw] if _raw.upper() == 'CO4K' else [_raw]
