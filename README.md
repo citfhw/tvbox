@@ -8,12 +8,16 @@ TVBox / FongMi 影视配置仓库。`api.json` 为纯 Py 采集接口配置，`p
 
 ```
 https://gh-proxy.com/https://raw.githubusercontent.com/citfhw/tvbox/refs/heads/main/api.json
+https://gh-proxy.com/https://raw.githubusercontent.com/citfhw/tvbox/refs/heads/main/cat.json
+https://gh-proxy.com/https://raw.githubusercontent.com/citfhw/tvbox/refs/heads/main/csm.json
 ```
 
 直连（境外或已开代理时使用）：
 
 ```
 https://raw.githubusercontent.com/citfhw/tvbox/refs/heads/main/api.json
+https://raw.githubusercontent.com/citfhw/tvbox/refs/heads/main/cat.json
+https://raw.githubusercontent.com/citfhw/tvbox/refs/heads/main/csm.json
 ```
 
 > 实测：国内多数网络直连 `raw.githubusercontent.com` 会超时/返回 400，代理线路稳定 200。
