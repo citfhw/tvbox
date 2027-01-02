@@ -113,13 +113,13 @@ var BTTWO = {
     } catch (e) {}
   },
   home: async function () {
-    return { class: BT_CLASSES, list: btCards(await btPage(BT_HOST), 'div[class*="4xl:grid-cols-8"] div[data-vod-id]', 'home') };
+    return JSON.stringify({ class: BT_CLASSES, list: btCards(await btPage(BT_HOST), 'div[class*="4xl:grid-cols-8"] div[data-vod-id]', 'home') });
   },
   homeVod: async function () {
-    return { list: btCards(await btPage(BT_HOST), 'div[class*="4xl:grid-cols-8"] div[data-vod-id]', 'home') };
+    return JSON.stringify({ list: btCards(await btPage(BT_HOST), 'div[class*="4xl:grid-cols-8"] div[data-vod-id]', 'home') });
   },
   category: async function (tid, pg) {
-    return { list: btCards(await btPage(BT_HOST + tid + (pg || '1')), 'div[data-vod-id]', 'cate') };
+    return JSON.stringify({ list: btCards(await btPage(BT_HOST + tid + (pg || '1')), 'div[data-vod-id]', 'cate') });
   },
   detail: async function (id) {
     var url = BT_HOST + id;
@@ -143,7 +143,7 @@ var BTTWO = {
       var spanText = btTextOf(link.find('span[x-show]').first());
       episodes.push(spanText + '$' + '{play_id=' + playId + ', userlink=' + userlink + ', playUrl=' + ((link.attr('href') || '').replace(/^\//, '')) + '}');
     });
-    return {
+    return JSON.stringify({
       list: [{
         vod_id: id,
         vod_name: btTextOf($('h1').first()),
@@ -155,10 +155,10 @@ var BTTWO = {
         vod_play_from: '自动',
         vod_play_url: episodes.join('#')
       }]
-    };
+    });
   },
   search: async function (wd) {
-    return { list: btCards(await btPage(BT_HOST + 'search?q=' + encodeURIComponent(wd)), 'div.group.relative', 'search') };
+    return JSON.stringify({ list: btCards(await btPage(BT_HOST + 'search?q=' + encodeURIComponent(wd)), 'div.group.relative', 'search') });
   },
   play: async function (flag, id) {
     var e = btParseEpisode(id);
@@ -171,7 +171,7 @@ var BTTWO = {
     try { data = JSON.parse(String(r && r.content || '{}')).data || {}; } catch (err) { data = {}; }
     var urls = data.quality_urls || [];
     var last = urls[urls.length - 1];
-    return { parse: 0, url: last ? String(last.url || '') : '', header: { 'User-Agent': BT_UA } };
+    return JSON.stringify({ parse: 0, url: last ? String(last.url || '') : '', header: { 'User-Agent': BT_UA } });
   }
 };
 

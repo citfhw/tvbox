@@ -329,5 +329,24 @@ function __req(url, opts, timeoutMs) {
 }).call(this);
 
 export function __jsEvalReturn() {
-    return __ESM_SPIDER__;
+    var sp = __ESM_SPIDER__ || {};
+    function jstr(v) {
+        if (v && typeof v === 'object') { try { return JSON.stringify(v); } catch (e) { return ''; } }
+        return v;
+    }
+    var out = {};
+    for (var k in sp) {
+        if (typeof sp[k] === 'function') {
+            out[k] = (function (fn) {
+                return function () {
+                    var r = fn.apply(sp, arguments);
+                    if (r && typeof r.then === 'function') return r.then(jstr);
+                    return jstr(r);
+                };
+            })(sp[k]);
+        } else {
+            out[k] = sp[k];
+        }
+    }
+    return out;
 }
