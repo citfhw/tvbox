@@ -1,3 +1,42 @@
+import 'assets://js/lib/crypto-js.js';
+var __ESM_SPIDER__ = null;
+/* ═══ 多端兼容垫片（2027-01-02 · OK影视 5.1.6 + CupO-X 双端） ═══
+ * · OK影视 的 req(url, opts) 同步返回 {code,headers,content}，CupO-X 的 req 返回 Promise；
+ *   这里统一返回 Promise（.then / await 两端都成立），响应头补一份小写别名（HTTP/1.1 的 Set-Cookie 也能命中）。
+ * · OK影视 只认 opts.timeout（毫秒），第 3 参 timeout 被忽略；CupO-X 的 opts.timeout 秒/毫秒皆可。
+ *   这里把第 3 参并入 opts.timeout，并把 ≤1000 的值按秒折算成毫秒。 */
+var __reqRaw = req;
+function __req(url, opts, timeoutMs) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var t = Number(o.timeout), t3 = Number(timeoutMs);
+    if (!(t > 0)) t = 0;
+    if (!(t3 > 0)) t3 = 0;
+    if (t > 0 || t3 > 0) {
+        var use = t > 0 ? t : t3;
+        if (use <= 1000) use = use * 1000;
+        if (o.timeout !== use) {
+            var c = {};
+            for (var k in o) c[k] = o[k];
+            c.timeout = use;
+            o = c;
+        }
+    }
+    function norm(x) {
+        try {
+            if (x && x.headers && typeof x.headers === 'object') {
+                for (var hk in x.headers) {
+                    var lk = String(hk).toLowerCase();
+                    if (lk !== hk && x.headers[lk] === undefined) x.headers[lk] = x.headers[hk];
+                }
+            }
+        } catch (e) { }
+        return x;
+    }
+    var r = __reqRaw(url, o);
+    if (r && typeof r.then === 'function') return r.then(norm);
+    return Promise.resolve(norm(r));
+}
+
 // CupO-X（CatVodOpen 猫源）蜘蛛：人人视频（移植自本地 py/[标清]人人视频.py）
 // API：https://api.yichengwlkj.com（备 https://api.rrmj.plus），站源 https://mh.yichengwlkj.com
 // 签名：HMAC-SHA256(x-ca-sign) + AES-128-ECB 响应解密（服务端明文/密文随机出现，双分支）+ AES-128-CBC 播放地址解密
@@ -79,7 +118,9 @@ function rrStr(v) {
   if (v === false) return 'false';
   return String(v).trim();
 }
-function rrDelay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+/* 忙等替代 setTimeout：OK影视 5.1.6 实测正延时 setTimeout 在部分 promise 链里不回调（卡死），
+ * 这里 1.2s 内的退避节流改为同步忙等，CupO-X / OK影视 两端一致。 */
+function rrDelay(ms) { ms = Number(ms) || 0; if (ms > 0) { var end = Date.now() + ms; while (Date.now() < end) { } } return Promise.resolve(); }
 function rrYear() { return new Date().getFullYear(); }
 function rrStripTags(s) { return rrStr(s).replace(/<[^>]+>/g, ''); }
 
@@ -109,6 +150,18 @@ function rrSortedQuery(query) {
   }).join('&');
 }
 
+// 双端一致的 AES 解密（OK影视 原生 aesX 对 ECB+空 IV 行为与 CupO-X prelude 不同，统一走 CryptoJS）
+function rrAesDec(text, key, iv) {
+  var keyWA = CryptoJS.enc.Utf8.parse(String(key));
+  var cfg = { mode: iv ? CryptoJS.mode.CBC : CryptoJS.mode.ECB, padding: CryptoJS.pad.Pkcs7 };
+  if (iv) cfg.iv = CryptoJS.enc.Utf8.parse(String(iv));
+  var ct = CryptoJS.enc.Base64.parse(String(text));
+  var cp = (CryptoJS.lib.CipherParams && typeof CryptoJS.lib.CipherParams.create === 'function')
+    ? CryptoJS.lib.CipherParams.create({ ciphertext: ct })
+    : { ciphertext: ct };
+  var dec = CryptoJS.AES.decrypt(cp, keyWA, cfg);
+  return dec.toString(CryptoJS.enc.Utf8);
+}
 function rrOnce(base, signPath, method, body) {
   var ts = String(rrTs());
   var msg = method + '\naliId:' + RR_DEVICE + '\nct:' + RR_CLIENT_TYPE +
@@ -126,7 +179,7 @@ function rrOnce(base, signPath, method, body) {
   };
   var opts = { headers: headers, timeout: 15 };
   if (body) { opts.method = 'POST'; opts.postType = 'json'; opts.data = body; }
-  return req(base + signPath, opts);
+  return __req(base + signPath, opts);
 }
 
 async function rrRequest(path, query, method, body, pace) {
@@ -166,7 +219,7 @@ async function rrRequest(path, query, method, body, pace) {
         if (text.charAt(0) === '{' || text.charAt(0) === '[') {
           env = JSON.parse(text);
         } else {
-          env = JSON.parse(aesX('AES/ECB/PKCS7', false, text, true, RR_RESP_KEY, '', false));
+          env = JSON.parse(rrAesDec(text, RR_RESP_KEY, ''));
         }
       } catch (e) { return null; }
       var ec = rrStr(env && env.code);
@@ -435,7 +488,7 @@ function rrDecryptUrl(raw, sign) {
   sign = rrStr(sign);
   if (sign.length < 20) return '';
   try {
-    return aesX('AES/CBC/PKCS7', false, raw, true, sign.slice(4, 20), RR_PLAY_IV, false);
+    return rrAesDec(raw, sign.slice(4, 20), RR_PLAY_IV);
   } catch (e) { return ''; }
 }
 
@@ -532,7 +585,7 @@ async function rrPlay(flag, id, flags) {
     if (rawUrl.indexOf('http://') === 0 || rawUrl.indexOf('https://') === 0) url = rawUrl;
     else if (sign.length >= 20) {
       try {
-        url = aesX('AES/CBC/PKCS7', false, rawUrl, true, sign.slice(4, 20), RR_PLAY_IV, false);
+        url = rrAesDec(rawUrl, sign.slice(4, 20), RR_PLAY_IV);
       } catch (e) { url = ''; }
     }
   }
@@ -542,7 +595,7 @@ async function rrPlay(flag, id, flags) {
   return JSON.stringify(result);
 }
 
-globalThis.__JS_SPIDER__ = {
+__ESM_SPIDER__ = {
   init: function (ext) {
     var s = rrStr(ext).trim();
     if (!s) return;
@@ -565,3 +618,7 @@ globalThis.__JS_SPIDER__ = {
   search: rrSearch,
   play: rrPlay
 };
+
+export function __jsEvalReturn() {
+    return __ESM_SPIDER__;
+}

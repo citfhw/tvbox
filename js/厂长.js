@@ -1,3 +1,41 @@
+var __ESM_SPIDER__ = null;
+/* ═══ 多端兼容垫片（2027-01-02 · OK影视 5.1.6 + CupO-X 双端） ═══
+ * · OK影视 的 req(url, opts) 同步返回 {code,headers,content}，CupO-X 的 req 返回 Promise；
+ *   这里统一返回 Promise（.then / await 两端都成立），响应头补一份小写别名（HTTP/1.1 的 Set-Cookie 也能命中）。
+ * · OK影视 只认 opts.timeout（毫秒），第 3 参 timeout 被忽略；CupO-X 的 opts.timeout 秒/毫秒皆可。
+ *   这里把第 3 参并入 opts.timeout，并把 ≤1000 的值按秒折算成毫秒。 */
+var __reqRaw = req;
+function __req(url, opts, timeoutMs) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var t = Number(o.timeout), t3 = Number(timeoutMs);
+    if (!(t > 0)) t = 0;
+    if (!(t3 > 0)) t3 = 0;
+    if (t > 0 || t3 > 0) {
+        var use = t > 0 ? t : t3;
+        if (use <= 1000) use = use * 1000;
+        if (o.timeout !== use) {
+            var c = {};
+            for (var k in o) c[k] = o[k];
+            c.timeout = use;
+            o = c;
+        }
+    }
+    function norm(x) {
+        try {
+            if (x && x.headers && typeof x.headers === 'object') {
+                for (var hk in x.headers) {
+                    var lk = String(hk).toLowerCase();
+                    if (lk !== hk && x.headers[lk] === undefined) x.headers[lk] = x.headers[hk];
+                }
+            }
+        } catch (e) { }
+        return x;
+    }
+    var r = __reqRaw(url, o);
+    if (r && typeof r.then === 'function') return r.then(norm);
+    return Promise.resolve(norm(r));
+}
+
 // CupO-X（CatVodOpen 猫源）：厂长资源 www.4kcz.com
 // 由 PandaTv 规则 changzhang.js 转换；选择器与取流逻辑保持一致。
 // 分类与筛选：class_name/class_url 静态烘焙（Panda 版相同）。
@@ -25,7 +63,7 @@
 
   function czReq(path, referer) {
     var headers = { 'User-Agent': CZ_UA, 'Accept-Language': 'zh-CN,zh;q=0.9', 'Referer': referer || (CZ_HOST + '/') };
-    return req(path.indexOf('http') === 0 ? path : CZ_HOST + path, { headers: headers, timeout: 15000 });
+    return __req(path.indexOf('http') === 0 ? path : CZ_HOST + path, { headers: headers, timeout: 15000 });
   }
 
   function czMedia(url) {
@@ -169,5 +207,9 @@
 
   function ok(data) { return data || {}; }
 
-  globalThis.__JS_SPIDER__ = { init: init, home: home, homeVod: homeVod, category: category, detail: detail, search: search, play: play };
+  __ESM_SPIDER__ = { init: init, home: home, homeVod: homeVod, category: category, detail: detail, search: search, play: play };
 })();
+
+export function __jsEvalReturn() {
+    return __ESM_SPIDER__;
+}

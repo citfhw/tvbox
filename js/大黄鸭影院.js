@@ -1,6 +1,44 @@
+var __ESM_SPIDER__ = null;
+/* ═══ 多端兼容垫片（2027-01-02 · OK影视 5.1.6 + CupO-X 双端） ═══
+ * · OK影视 的 req(url, opts) 同步返回 {code,headers,content}，CupO-X 的 req 返回 Promise；
+ *   这里统一返回 Promise（.then / await 两端都成立），响应头补一份小写别名（HTTP/1.1 的 Set-Cookie 也能命中）。
+ * · OK影视 只认 opts.timeout（毫秒），第 3 参 timeout 被忽略；CupO-X 的 opts.timeout 秒/毫秒皆可。
+ *   这里把第 3 参并入 opts.timeout，并把 ≤1000 的值按秒折算成毫秒。 */
+var __reqRaw = req;
+function __req(url, opts, timeoutMs) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var t = Number(o.timeout), t3 = Number(timeoutMs);
+    if (!(t > 0)) t = 0;
+    if (!(t3 > 0)) t3 = 0;
+    if (t > 0 || t3 > 0) {
+        var use = t > 0 ? t : t3;
+        if (use <= 1000) use = use * 1000;
+        if (o.timeout !== use) {
+            var c = {};
+            for (var k in o) c[k] = o[k];
+            c.timeout = use;
+            o = c;
+        }
+    }
+    function norm(x) {
+        try {
+            if (x && x.headers && typeof x.headers === 'object') {
+                for (var hk in x.headers) {
+                    var lk = String(hk).toLowerCase();
+                    if (lk !== hk && x.headers[lk] === undefined) x.headers[lk] = x.headers[hk];
+                }
+            }
+        } catch (e) { }
+        return x;
+    }
+    var r = __reqRaw(url, o);
+    if (r && typeof r.then === 'function') return r.then(norm);
+    return Promise.resolve(norm(r));
+}
+
 // CupO-X（CatVodOpen 猫源）蜘蛛：大黄鸭影院（移植自本地 py/[高清]大黄鸭影院.py）
 // 后端：Supabase / PostgREST（video_categories / videos / video_sources），数据全 JSON
-// 约定：globalThis.__JS_SPIDER__ = { init, home, homeVod, category, detail, search, play }
+// 约定：export function __jsEvalReturn() 返回 { init, home, homeVod, category, detail, search, play }（原生 ESM）
 var DYP_ORIGIN = 'https://zwysjt286ehdp3vc.database.meoo.xyz';
 var DYP_API = DYP_ORIGIN + '/rest/v1';
 var DYP_KEY = 'eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJvbGUiOiJhbm9uIiwiaWF0IjoxNzk1NDI5MTM0LCJleHAiOjEzMzA2MDY5MTM0fQ.WWD42VQj9Y9t-Ruh53XCwlhjKPEqXtINJZyFlhNu2bo';
@@ -61,7 +99,7 @@ async function dypApi(table, params, extraHeaders) {
   var url = DYP_API + '/' + table;
   var qs = dypQs(params);
   if (qs) url += '?' + qs;
-  var res = await req(url, { headers: dypHeaders(extraHeaders) });
+  var res = await __req(url, { headers: dypHeaders(extraHeaders) });
   var rows = [];
   try {
     var data = JSON.parse(String((res && res.content) || ''));
@@ -213,7 +251,7 @@ async function dypPlay(flag, id, flags) {
   if (!/^https?:\/\//i.test(url)) return JSON.stringify({ parse: 0, url: '', header: header });
   if (/\.(m3u8|mp4|flv)([?#]|$)/i.test(url)) return JSON.stringify({ parse: 0, url: url, header: header });
   try {
-    var res = await req(url, { headers: { 'Referer': url, 'User-Agent': DYP_UA } });
+    var res = await __req(url, { headers: { 'Referer': url, 'User-Agent': DYP_UA } });
     var html = String((res && res.content) || '');
     var m = html.match(/(https?:\/\/[^\s"']+\.m3u8[^\s"']*)/i);
     if (m) return JSON.stringify({ parse: 0, url: m[1].replace(/\\\//g, '/'), header: header });
@@ -223,7 +261,7 @@ async function dypPlay(flag, id, flags) {
   return JSON.stringify({ parse: 1, url: url, header: header });
 }
 
-globalThis.__JS_SPIDER__ = {
+__ESM_SPIDER__ = {
   init: function (ext) { },
   home: dypHome,
   homeVod: dypHomeVod,
@@ -232,3 +270,6 @@ globalThis.__JS_SPIDER__ = {
   search: dypSearch,
   play: dypPlay
 };
+export function __jsEvalReturn() {
+    return __ESM_SPIDER__;
+}

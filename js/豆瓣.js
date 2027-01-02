@@ -1,3 +1,41 @@
+var __ESM_SPIDER__ = null;
+/* ═══ 多端兼容垫片（2027-01-02 · OK影视 5.1.6 + CupO-X 双端） ═══
+ * · OK影视 的 req(url, opts) 同步返回 {code,headers,content}，CupO-X 的 req 返回 Promise；
+ *   这里统一返回 Promise（.then / await 两端都成立），响应头补一份小写别名（HTTP/1.1 的 Set-Cookie 也能命中）。
+ * · OK影视 只认 opts.timeout（毫秒），第 3 参 timeout 被忽略；CupO-X 的 opts.timeout 秒/毫秒皆可。
+ *   这里把第 3 参并入 opts.timeout，并把 ≤1000 的值按秒折算成毫秒。 */
+var __reqRaw = req;
+function __req(url, opts, timeoutMs) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var t = Number(o.timeout), t3 = Number(timeoutMs);
+    if (!(t > 0)) t = 0;
+    if (!(t3 > 0)) t3 = 0;
+    if (t > 0 || t3 > 0) {
+        var use = t > 0 ? t : t3;
+        if (use <= 1000) use = use * 1000;
+        if (o.timeout !== use) {
+            var c = {};
+            for (var k in o) c[k] = o[k];
+            c.timeout = use;
+            o = c;
+        }
+    }
+    function norm(x) {
+        try {
+            if (x && x.headers && typeof x.headers === 'object') {
+                for (var hk in x.headers) {
+                    var lk = String(hk).toLowerCase();
+                    if (lk !== hk && x.headers[lk] === undefined) x.headers[lk] = x.headers[hk];
+                }
+            }
+        } catch (e) { }
+        return x;
+    }
+    var r = __reqRaw(url, o);
+    if (r && typeof r.then === 'function') return r.then(norm);
+    return Promise.resolve(norm(r));
+}
+
 // 豆瓣.js —— CupO-X 猫源（移植自 py/豆瓣推荐.py，2027-01-01）
 // frodo.douban.com 小程序 API：纯 GET + 固定 Referer/UA。
 // 豆瓣是影讯库非视频站：只给信息不给播放地址 —— 详情补全字段、播放线路留空，
@@ -55,7 +93,7 @@ function dbReq(path, params) {
     var qs = Object.keys(params).map(function (k) {
         return encodeURIComponent(k) + '=' + encodeURIComponent(String(params[k]));
     }).join('&');
-    return req(DB_API + path + '?' + qs, { method: 'GET', headers: DB_HEADER }, 15000)
+    return __req(DB_API + path + '?' + qs, { method: 'GET', headers: DB_HEADER }, 15000)
         .then(function (r) {
             if (!r || (r.code && r.code !== 200)) return {};
             try { return JSON.parse(r.content); } catch (e) { return {}; }
@@ -294,7 +332,7 @@ function dbPlay(flag, id, vipFlags) {
     return Promise.resolve(JSON.stringify({ parse: 0, playUrl: '', url: '', header: {} }));
 }
 
-globalThis.__JS_SPIDER__ = {
+__ESM_SPIDER__ = {
     init: function () { return ''; },
     home: function () { return Promise.resolve(dbHome()); },
     homeVod: dbHomeVod,
@@ -303,3 +341,7 @@ globalThis.__JS_SPIDER__ = {
     search: dbSearch,
     play: dbPlay,
 };
+
+export function __jsEvalReturn() {
+    return __ESM_SPIDER__;
+}

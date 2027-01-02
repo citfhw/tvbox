@@ -1,3 +1,42 @@
+import 'assets://js/lib/crypto-js.js';
+var __ESM_SPIDER__ = null;
+/* ═══ 多端兼容垫片（2027-01-02 · OK影视 5.1.6 + CupO-X 双端） ═══
+ * · OK影视 的 req(url, opts) 同步返回 {code,headers,content}，CupO-X 的 req 返回 Promise；
+ *   这里统一返回 Promise（.then / await 两端都成立），响应头补一份小写别名（HTTP/1.1 的 Set-Cookie 也能命中）。
+ * · OK影视 只认 opts.timeout（毫秒），第 3 参 timeout 被忽略；CupO-X 的 opts.timeout 秒/毫秒皆可。
+ *   这里把第 3 参并入 opts.timeout，并把 ≤1000 的值按秒折算成毫秒。 */
+var __reqRaw = req;
+function __req(url, opts, timeoutMs) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var t = Number(o.timeout), t3 = Number(timeoutMs);
+    if (!(t > 0)) t = 0;
+    if (!(t3 > 0)) t3 = 0;
+    if (t > 0 || t3 > 0) {
+        var use = t > 0 ? t : t3;
+        if (use <= 1000) use = use * 1000;
+        if (o.timeout !== use) {
+            var c = {};
+            for (var k in o) c[k] = o[k];
+            c.timeout = use;
+            o = c;
+        }
+    }
+    function norm(x) {
+        try {
+            if (x && x.headers && typeof x.headers === 'object') {
+                for (var hk in x.headers) {
+                    var lk = String(hk).toLowerCase();
+                    if (lk !== hk && x.headers[lk] === undefined) x.headers[lk] = x.headers[hk];
+                }
+            }
+        } catch (e) { }
+        return x;
+    }
+    var r = __reqRaw(url, o);
+    if (r && typeof r.then === 'function') return r.then(norm);
+    return Promise.resolve(norm(r));
+}
+
 // CupO-X（CatVodOpen 猫源）：金牌 lwdys.com（Next.js + mw-movie API）
 // 由 py/[高清]金牌.py 转换：sign = sha1(md5('key=..&t=ms'))，分类页从 Next.js
 // self.__next_f 载荷里按括号配对提取 list 数组（含一层 JSON 转义还原）。
@@ -100,7 +139,7 @@
   }
 
   async function apiGet(fullPath, extraParams) {
-    var res = await req(HOME + fullPath, { method: 'GET', headers: signedHeaders(extraParams), timeout: 15 });
+    var res = await __req(HOME + fullPath, { method: 'GET', headers: signedHeaders(extraParams), timeout: 15 });
     if (!res || res.code >= 400 || !res.content) throw new Error('HTTP ' + (res ? res.code : 0));
     return JSON.parse(res.content);
   }
@@ -196,7 +235,7 @@
       String(ext.class || ''), String(ext.area || ''), String(ext.year || ''), String(ext.by || ''),
     ].join('');
     try {
-      var res = await req(HOME + '/vod/show/id/' + cid + segs + '/page/' + pg, {
+      var res = await __req(HOME + '/vod/show/id/' + cid + segs + '/page/' + pg, {
         method: 'GET',
         headers: { 'User-Agent': UA, 'referer': HOME },
         timeout: 15,
@@ -278,7 +317,7 @@
     }
   }
 
-  globalThis.__JS_SPIDER__ = {
+  __ESM_SPIDER__ = {
     init: init,
     home: home,
     homeVod: homeVod,
@@ -288,3 +327,7 @@
     play: play,
   };
 }).call(this);
+
+export function __jsEvalReturn() {
+    return __ESM_SPIDER__;
+}

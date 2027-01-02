@@ -1,3 +1,41 @@
+var __ESM_SPIDER__ = null;
+/* ═══ 多端兼容垫片（2027-01-02 · OK影视 5.1.6 + CupO-X 双端） ═══
+ * · OK影视 的 req(url, opts) 同步返回 {code,headers,content}，CupO-X 的 req 返回 Promise；
+ *   这里统一返回 Promise（.then / await 两端都成立），响应头补一份小写别名（HTTP/1.1 的 Set-Cookie 也能命中）。
+ * · OK影视 只认 opts.timeout（毫秒），第 3 参 timeout 被忽略；CupO-X 的 opts.timeout 秒/毫秒皆可。
+ *   这里把第 3 参并入 opts.timeout，并把 ≤1000 的值按秒折算成毫秒。 */
+var __reqRaw = req;
+function __req(url, opts, timeoutMs) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var t = Number(o.timeout), t3 = Number(timeoutMs);
+    if (!(t > 0)) t = 0;
+    if (!(t3 > 0)) t3 = 0;
+    if (t > 0 || t3 > 0) {
+        var use = t > 0 ? t : t3;
+        if (use <= 1000) use = use * 1000;
+        if (o.timeout !== use) {
+            var c = {};
+            for (var k in o) c[k] = o[k];
+            c.timeout = use;
+            o = c;
+        }
+    }
+    function norm(x) {
+        try {
+            if (x && x.headers && typeof x.headers === 'object') {
+                for (var hk in x.headers) {
+                    var lk = String(hk).toLowerCase();
+                    if (lk !== hk && x.headers[lk] === undefined) x.headers[lk] = x.headers[hk];
+                }
+            }
+        } catch (e) { }
+        return x;
+    }
+    var r = __reqRaw(url, o);
+    if (r && typeof r.then === 'function') return r.then(norm);
+    return Promise.resolve(norm(r));
+}
+
 // CupO-X（CatVodOpen 猫源）蜘蛛：奈飞工厂（移植自本地 py/[高清]奈飞工厂.py）
 // 站点：MacCMS v10 + 短视主题 dsn2；列表走 POST /index.php/ds_api/vod（type+page）
 // 播放页 player_aaaa encrypt=2（unescape→base64→unescape 明文 m3u8）
@@ -30,14 +68,14 @@ function nfHeaders(host) {
 }
 
 function nfGet(u, timeout) {
-  return req(u, { headers: nfHeaders(), timeout: timeout || 20 }).then(function (res) {
+  return __req(u, { headers: nfHeaders(), timeout: timeout || 20 }).then(function (res) {
     return String((res && res.content) || '');
   }).catch(function () { return ''; });
 }
 
 function nfPostApi(data, host, timeout) {
   var h = host || NF_HOST;
-  return req(h + '/index.php/ds_api/vod', {
+  return __req(h + '/index.php/ds_api/vod', {
     method: 'POST', postType: 'form', data: data,
     headers: { 'User-Agent': NF_UA, 'Referer': h + '/' },
     timeout: timeout || 20
@@ -67,7 +105,7 @@ async function nfNavHosts() {
     if (u && !seen[u]) { seen[u] = 1; hosts.push(u); }
   }
   try {
-    var t = await req(NF_NAV, { headers: { 'User-Agent': NF_UA }, timeout: 4 })
+    var t = await __req(NF_NAV, { headers: { 'User-Agent': NF_UA }, timeout: 4 })
       .then(function (res) { return String((res && res.content) || ''); })
       .catch(function () { return ''; });
     if (t) {
@@ -338,7 +376,7 @@ async function nfSearch(wd, quick, pg) {
   if (page > 1) return JSON.stringify({ list: [], page: page, pagecount: page, limit: 0, total: 0 });
   // ① suggest 接口（2026-12-02 实测 /vodsearch/ 已失效，只有 ajax/suggest 还能出结果）
   try {
-    var sj = await req(NF_HOST + '/index.php/ajax/suggest?mid=1&wd=' + encodeURIComponent(String(wd || '')), { headers: nfHeaders(), timeout: 20 })
+    var sj = await __req(NF_HOST + '/index.php/ajax/suggest?mid=1&wd=' + encodeURIComponent(String(wd || '')), { headers: nfHeaders(), timeout: 20 })
       .then(function (res) { var t = String((res && res.content) || '').trim(); return t ? JSON.parse(t) : null; })
       .catch(function () { return null; });
     if (sj && (sj.list || []).length) {
@@ -393,7 +431,7 @@ async function nfPlay(flag, id, flags) {
   return JSON.stringify({ parse: 0, playUrl: '', url: u, header: nfHeaders() });
 }
 
-globalThis.__JS_SPIDER__ = {
+__ESM_SPIDER__ = {
   init: function (ext) { },
   home: nfHome,
   homeVod: nfHomeVod,
@@ -402,3 +440,7 @@ globalThis.__JS_SPIDER__ = {
   search: nfSearch,
   play: nfPlay
 };
+
+export function __jsEvalReturn() {
+    return __ESM_SPIDER__;
+}

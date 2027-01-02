@@ -1,3 +1,42 @@
+import 'assets://js/lib/crypto-js.js';
+var __ESM_SPIDER__ = null;
+/* ═══ 多端兼容垫片（2027-01-02 · OK影视 5.1.6 + CupO-X 双端） ═══
+ * · OK影视 的 req(url, opts) 同步返回 {code,headers,content}，CupO-X 的 req 返回 Promise；
+ *   这里统一返回 Promise（.then / await 两端都成立），响应头补一份小写别名（HTTP/1.1 的 Set-Cookie 也能命中）。
+ * · OK影视 只认 opts.timeout（毫秒），第 3 参 timeout 被忽略；CupO-X 的 opts.timeout 秒/毫秒皆可。
+ *   这里把第 3 参并入 opts.timeout，并把 ≤1000 的值按秒折算成毫秒。 */
+var __reqRaw = req;
+function __req(url, opts, timeoutMs) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var t = Number(o.timeout), t3 = Number(timeoutMs);
+    if (!(t > 0)) t = 0;
+    if (!(t3 > 0)) t3 = 0;
+    if (t > 0 || t3 > 0) {
+        var use = t > 0 ? t : t3;
+        if (use <= 1000) use = use * 1000;
+        if (o.timeout !== use) {
+            var c = {};
+            for (var k in o) c[k] = o[k];
+            c.timeout = use;
+            o = c;
+        }
+    }
+    function norm(x) {
+        try {
+            if (x && x.headers && typeof x.headers === 'object') {
+                for (var hk in x.headers) {
+                    var lk = String(hk).toLowerCase();
+                    if (lk !== hk && x.headers[lk] === undefined) x.headers[lk] = x.headers[hk];
+                }
+            }
+        } catch (e) { }
+        return x;
+    }
+    var r = __reqRaw(url, o);
+    if (r && typeof r.then === 'function') return r.then(norm);
+    return Promise.resolve(norm(r));
+}
+
 /**
  * 哔哩哔哩 - 猫影视JS爬虫格式
  * 调用壳子超级解析功能
@@ -19,7 +58,7 @@ class BaseSpider {
         if (/bilibili\.com/.test(url) && this.headers) {
             try {
                 if (!this.cookie) {
-                    const r0 = await req('https://www.bilibili.com/', { headers: { 'User-Agent': this.headers['User-Agent'] || 'Mozilla/5.0' } });
+                    const r0 = await __req('https://www.bilibili.com/', { headers: { 'User-Agent': this.headers['User-Agent'] || 'Mozilla/5.0' } });
                     const sc = String((r0.headers && (r0.headers['set-cookie'] || r0.headers['Set-Cookie'])) || '');
                     const pairs = sc.match(/(?:buvid3|buvid4|b_nut|b_lsid|_uuid|enable_web_push|CURRENT_FNVAL)=[^;]+/g) || [];
                     if (pairs.length) this.cookie = pairs.join('; ');
@@ -29,7 +68,7 @@ class BaseSpider {
                 }
             } catch (e) {}
         }
-        const r = await req(url, o);
+        const r = await __req(url, o);
         let data = null;
         try { data = JSON.parse(r.content); } catch (e) { data = r.content; }
         return { code: r.code, data: data, headers: r.headers, content: r.content };
@@ -395,7 +434,7 @@ const spider = new Spider();
 (function () {
     const __inst = typeof spider === 'object' ? spider : null;
     if (!__inst) throw new Error('BaseSpider 实例未找到');
-    globalThis.__JS_SPIDER__ = {
+    __ESM_SPIDER__ = {
         init: async function (ext) { return await __inst.init(ext === undefined ? '' : ext); },
         home: async function (filter) {
             if (typeof __inst.homeContent === 'function') return await __inst.homeContent(filter);
@@ -421,3 +460,7 @@ const spider = new Spider();
         }
     };
 })();
+
+export function __jsEvalReturn() {
+    return __ESM_SPIDER__;
+}

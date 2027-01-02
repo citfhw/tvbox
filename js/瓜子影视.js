@@ -1,3 +1,42 @@
+import 'assets://js/lib/crypto-js.js';
+var __ESM_SPIDER__ = null;
+/* ═══ 多端兼容垫片（2027-01-02 · OK影视 5.1.6 + CupO-X 双端） ═══
+ * · OK影视 的 req(url, opts) 同步返回 {code,headers,content}，CupO-X 的 req 返回 Promise；
+ *   这里统一返回 Promise（.then / await 两端都成立），响应头补一份小写别名（HTTP/1.1 的 Set-Cookie 也能命中）。
+ * · OK影视 只认 opts.timeout（毫秒），第 3 参 timeout 被忽略；CupO-X 的 opts.timeout 秒/毫秒皆可。
+ *   这里把第 3 参并入 opts.timeout，并把 ≤1000 的值按秒折算成毫秒。 */
+var __reqRaw = req;
+function __req(url, opts, timeoutMs) {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var t = Number(o.timeout), t3 = Number(timeoutMs);
+    if (!(t > 0)) t = 0;
+    if (!(t3 > 0)) t3 = 0;
+    if (t > 0 || t3 > 0) {
+        var use = t > 0 ? t : t3;
+        if (use <= 1000) use = use * 1000;
+        if (o.timeout !== use) {
+            var c = {};
+            for (var k in o) c[k] = o[k];
+            c.timeout = use;
+            o = c;
+        }
+    }
+    function norm(x) {
+        try {
+            if (x && x.headers && typeof x.headers === 'object') {
+                for (var hk in x.headers) {
+                    var lk = String(hk).toLowerCase();
+                    if (lk !== hk && x.headers[lk] === undefined) x.headers[lk] = x.headers[hk];
+                }
+            }
+        } catch (e) { }
+        return x;
+    }
+    var r = __reqRaw(url, o);
+    if (r && typeof r.then === 'function') return r.then(norm);
+    return Promise.resolve(norm(r));
+}
+
 // 瓜子影视.js —— CupO-X 猫源（移植自 py/[高清]瓜子.py，2027-01-01）
 // 协议：AES-128-CBC 信封（request_key=hex 大写 AES(params, rand16 key/iv)），
 //   keys=b64(RSA-PKCS1v15(JSON{key,iv}))，form urlencode POST，全部文本形态。
@@ -112,6 +151,21 @@ function gzBytesToUtf8(bytes) {
     }
     return s;
 }
+function gzWaToBytes(wa) {
+    if (wa && typeof wa.toBytes === 'function') return wa.toBytes();
+    var out = new Uint8Array(wa.sigBytes);
+    for (var i = 0; i < wa.sigBytes; i++) out[i] = (wa.words[i >>> 2] >>> (24 - (i % 4) * 8)) & 0xff;
+    return out;
+}
+function gzWaFromBytes(u8) {
+    var WA = CryptoJS.lib.WordArray;
+    if (typeof WA.fromBytes === 'function') return WA.fromBytes(u8);
+    if (typeof WA.create === 'function') return WA.create(u8);
+    var hex = '';
+    for (var i = 0; i < u8.length; i++) hex += ('0' + (u8[i] & 255).toString(16)).slice(-2);
+    return CryptoJS.enc.Hex.parse(hex);
+}
+
 function gzUtf8ToBytes(str) {
     var out = [];
     for (var i = 0; i < str.length; i++) {
@@ -149,14 +203,17 @@ function gzAesEncryptHexUpper(plain, key, iv) {
         CryptoJS.enc.Utf8.parse(String(plain)),
         CryptoJS.enc.Utf8.parse(String(key)),
         { iv: CryptoJS.enc.Utf8.parse(String(iv)), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 });
-    return gzBytesHexUpper(enc.ciphertext.toBytes());
+    return gzBytesHexUpper(gzWaToBytes(enc.ciphertext));
 }
 function gzAesDecryptHex(hex, key, iv) {
-    var cp = new CryptoJS.lib.CipherParams(CryptoJS.enc.Hex.parse(String(hex || '')));
+    var ct = CryptoJS.enc.Hex.parse(String(hex || ''));
+    var cp = (CryptoJS.lib.WordArray && CryptoJS.lib.WordArray.fromBytes)
+        ? new CryptoJS.lib.CipherParams(ct)
+        : CryptoJS.lib.CipherParams.create({ ciphertext: ct });
     var dec = CryptoJS.AES.decrypt(cp, CryptoJS.enc.Utf8.parse(String(key)), {
         iv: CryptoJS.enc.Utf8.parse(String(iv)), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7,
     });
-    return gzBytesToUtf8(dec.toBytes());
+    return gzBytesToUtf8(gzWaToBytes(dec));
 }
 
 // ---------------- RSA PKCS#1 v1.5（BigInt modPow，公钥加密 + 私钥解密） ----------------
@@ -265,14 +322,14 @@ function gzOldKey(style) {
     var macHexOrB64;
     if (style === 'gz') {
         buf = buf.concat(gzInt4(gzJavaHash(GZ_ANDROID_ID)));
-        var mac = CryptoJS.HmacSHA1(CryptoJS.lib.WordArray.fromBytes(new Uint8Array(buf)), GZ_HMAC_KEY);
+        var mac = CryptoJS.HmacSHA1(gzWaFromBytes(new Uint8Array(buf)), GZ_HMAC_KEY);
         macHexOrB64 = mac.toString(CryptoJS.enc.Base64);
     } else {
         var rb = [];
         for (var i = 0; i < 8; i++) rb.push(Math.floor(Math.random() * 256));
         var rndHex = gzBytesHexUpper(rb).toLowerCase();
         buf = buf.concat(gzInt4(gzJavaHash(rndHex)));
-        var mac2 = CryptoJS.HmacSHA1(CryptoJS.lib.WordArray.fromBytes(new Uint8Array(buf)), GZ_HMAC_KEY);
+        var mac2 = CryptoJS.HmacSHA1(gzWaFromBytes(new Uint8Array(buf)), GZ_HMAC_KEY);
         macHexOrB64 = mac2.toString(CryptoJS.enc.Hex);
     }
     buf = buf.concat(gzInt4(gzJavaHash(macHexOrB64)));
@@ -348,7 +405,7 @@ function gzEnvelope(path, params, allowProfileSwitch) {
                 code = null;
                 var r = null;
                 try {
-                    r = await req(host + path, {
+                    r = await __req(host + path, {
                         method: 'POST', headers: gzHeaders(profiles[pi], host),
                         body: body, postType: 'form',
                     }, 26000);
@@ -1071,7 +1128,7 @@ function gzPlay(flag, id, vipFlags) {
     }, function () { return fail; });
 }
 
-globalThis.__JS_SPIDER__ = {
+__ESM_SPIDER__ = {
     init: function () { return ''; },
     home: gzHome,
     homeVod: gzHomeVod,
@@ -1080,3 +1137,7 @@ globalThis.__JS_SPIDER__ = {
     search: gzSearch,
     play: gzPlay,
 };
+
+export function __jsEvalReturn() {
+    return __ESM_SPIDER__;
+}
